@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tools.n2 import Weights, states
+from tools.n2 import Weights, states, table
 from tools.kv.whiten import (
     cache_bytes,
     decode,
@@ -55,6 +55,30 @@ class AnalysisTests(unittest.TestCase):
                     int(wrap[i : i + 16], 2) for i in range(r, len(bits) + 1, r)
                 ]
                 np.testing.assert_array_equal(got, expected)
+
+    def test_worked_window(self):
+        # Last 12 bits are 0x96e. The first byte supplies 0x2 then 0xd.
+        packed = np.zeros((1, 72), dtype=np.uint8)
+        packed[0, -2:] = [0x09, 0x6E]
+        packed[0, 0] = 0x2D
+        u = states(packed, 4)[0]
+        self.assertEqual(list(u[:2]), [0x96E2, 0x6E2D])
+        base = np.zeros((1024, 4), dtype=np.int8)
+        base[886] = [20, -9, 65, -54]
+        np.testing.assert_allclose(table(base)[u[1]], np.array([-65, 54, 20, 9]) / 36)
+
+    def test_expert_byte_cost(self):
+        a = json.loads((ROOT / "data/analysis.json").read_text())
+        codes = 0
+        for side, width in [("gu", 2304), ("dn", 1152)]:
+            for step, count in a["expert_counts"][side].items():
+                codes += int(step) * count * 2304 * width // 32
+        self.assertEqual(codes, 4090881024)
+        rates = 2 * 24 * 128
+        scales = rates * 2304 * 2
+        self.assertEqual(
+            codes + scales + rates, a["bytes"]["MoE_gu"] + a["bytes"]["MoE_dn"]
+        )
 
     def test_tiny_file_and_corruption(self):
         payload = b"abcd"

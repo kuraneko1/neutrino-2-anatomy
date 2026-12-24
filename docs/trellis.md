@@ -2,33 +2,33 @@
 
 # How the decoder reuses bits
 
-**Terms**　[Trellis](glossary.md#trellis) · [State](glossary.md#state) · [Tile](glossary.md#tile) · [GU and Down](glossary.md#gu) · [bpw](glossary.md#bpw) · [GPTQ / QTIP](glossary.md#method)
+**Terms**　[Trellis](glossary.md#trellis) · [State](glossary.md#state) · [Tile](glossary.md#tile) · [GU and Down](glossary.md#gu) · [bpw](glossary.md#bpw) · [GPTQ / QTIP](glossary.md#method) · [Scale](glossary.md#scale)
 
-**Read 16 bits. Move four places. Read 16 bits again.** The second window keeps twelve bits and takes four new ones. Each window selects four numbers from the same table.
+**A 16-bit window moves four bits at a time.** At the lowest rate each window returns four numbers. The first window borrows its leading bits from the end of the same tile.
 
-![Two consecutive 16-bit windows share twelve bits](../figures/window.png)
+![Two windows overlap by twelve bits](../figures/window.png)
 
-The purple digits are the only new data in the second step. The table has 65,536 rows, but once the previous step is fixed, only 16 rows can be reached next. That constraint pays for the low rate.
+Read from `t0` to `t1`. Drop `1001` on the left, keep `0110 1110 0010` and append `1101`. Only the last four digits are new. They give **16 possible next rows** in a table of 65,536.
 
-## Changing the step size
+## How many choices?
 
-The decoder takes 144 steps per tile. Each step returns four numbers, so one tile holds 576 weights.
+A longer step gives more choices. Each tile holds 144 groups of four weights, so a five-bit step takes 90 bytes for 576 weights.
 
-| New bits per step | Bytes per tile | Bits per weight |
-|---:|---:|---:|
-| 4 | 72 | 1.00 |
-| 5 | 90 | 1.25 |
-| 6 | 108 | 1.50 |
-| 7 | 126 | 1.75 |
-| 8 | 144 | 2.00 |
+| New bits | Shared bits | Next rows | Bytes per tile | Bits per weight |
+|---:|---:|---:|---:|---:|
+| 4 | 12 | 16 | 72 | 1.00 |
+| 5 | 11 | 32 | 90 | 1.25 |
+| 6 | 10 | 64 | 108 | 1.50 |
+| 7 | 9 | 128 | 126 | 1.75 |
+| 8 | 8 | 256 | 144 | 2.00 |
 
-The first window borrows bits from the end of **its own tile**. A decoder can jump straight to any window by its offset. It need not replay previous steps.
+[QTIP’s published HYB kernels](https://github.com/Cornell-RelaxML/qtip) return two values at a time. Neutrino-2 returns four. One additional bit per step therefore adds **0.25 bits per weight**.
 
-## Two choices per expert
+## What gets its own rate?
 
-In **1,202 of 3,072** experts, GU and Down get different rates. GU has twice as many weights. Accounting for that gives **1.338 bits per weight** for codes and **1.347** with scales and rate arrays.
+Each expert has two fixed rates. GU and Down differ in **1,202 of 3,072** experts. GU has twice as many weights. Weighting the two accordingly gives **1.338 bits per weight** for codes and **1.347** including scales and rate arrays.
 
-[QTIP](https://arxiv.org/abs/2406.11235) already describes this kind of overlap. Its published HYB kernels return two values per step. Four values here mean that increasing the step by one bit adds **a quarter bit per weight**. [Decoder and full distribution](weights.md)
+[Follow the example through the decoder](weights.md#example) · [All rate pairs](weights.md#rates)
 
 ---
 

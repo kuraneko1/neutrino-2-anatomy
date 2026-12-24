@@ -56,10 +56,24 @@ Each physical layer stores `gu` with shape `[128, 2304, 2304]` and `dn` with sha
 1. Split each row into 576-weight tiles. A tile contains 144 steps of four weights. At rate *r*, each tile occupies exactly **18r bytes**.
 2. Advance *r* bits in most-significant-bit order. Read the last 16 bits as a state, wrapping to the end of the same tile at the start. Adjacent states share *16 − r* bits. This is a tail-biting trellis.
 3. Apply a fixed 16-bit permutation. Ten bits select one of 1,024 int8 vectors, four control signs and two select a cyclic shift. Divide by 36. The 4 KiB base table expands into 65,536 four-component vectors.
-4. Multiply by the FP16 row scale with a floor of 10⁻⁶. The CUDA unpacker rounds to BF16. Our reference comparison uses FP32.
+4. Both the CPU decoder and CUDA unpacker apply one FP16 scale per matrix row, floored at 10⁻⁶. Each scale covers 2,304 GU or 1,152 Down weights. CUDA rounds the result to BF16. The CPU check uses FP32.
 5. Undo the rotation with a seeded 9 × 9 orthogonal transform, a normalized Sylvester Hadamard transform of width 256 for GU or 128 for Down, and a sign vector. The result approximates the weights before quantization.
 
-**Example.** At *r* = 5, a tile consumes 90 bytes. Each step shares 11 bits with the preceding state and introduces five bits. The rate is 720 / 576 = **1.25 bits per weight**. A large lookup table is possible because neighboring choices are constrained.
+<a name="example"></a>
+
+## From bits to values
+
+Take `t1` from the [window diagram](trellis.md). Its sixteen bits are `0110 1110 0010 1101`, or `0x6E2D` in hexadecimal. The [table builder](../tools/n2.py) mixes the bits to get `0xAF76`. This selects base row 886, a shift of two places and signs −, −, +, −.
+
+```text
+[20, -9, 65, -54] → [65, -54, 20, -9] → [-65, 54, 20, 9]
+```
+
+Divide by 36 before applying the row scale and inverse rotation. The two windows share 12 input bits, yet their outputs need not be similar. The example uses illustrative bits and the actual expert table.
+
+The [CPU check](../data/validation.txt) matched both expanded tables and ten layer-0 matrices exactly. It selected the last expert ID in each rate bucket for each projection. No GPU output was compared.
+
+<a name="rates"></a>
 
 ## Expert counts by rate
 
@@ -73,9 +87,11 @@ Rows give GU rates and columns give Down rates in bits per weight. Match both ar
 | **1.75** | 19 | 21 | 73 | 135 | 159 |
 | **2.00** | 2 | 11 | 19 | 58 | 257 |
 
+Expert arrays total **4,119,198,720 bytes**. Codes use 4,090,881,024 bytes, row scales use 28,311,552 and rate arrays use 6,144. The last two add 0.00926 bits per weight.
+
 ## Other tensors
 
-- **Attention.** Of 144 projections, 120 use a nonuniform four-bit table in groups of 128. The 24 K/V projections in the repeated layers use five bits in groups of 64. The 24 Q/O projections there have FP16 rank-32 correction pairs. For layer 6 Q, adding their product after inverse rotation matched the CPU output. The label `v51_nf` alone does not establish compatibility with other NF4 implementations.
+- **Attention.** Of 144 projections, 120 use a nonuniform four-bit table in groups of 128. The 24 K/V projections in the repeated layers use five bits in groups of 64. Of the 120 four-bit projections, the 24 repeated-layer Q/O projections have FP16 rank-32 correction pairs. For layer 6 Q, adding their product after inverse rotation matched the CPU output. The label `v51_nf` alone does not establish compatibility with other NF4 implementations.
 - **Vocabulary.** Input rows split into 16,384 NF4, 32,768 NF3, 150,848 trellis rows at *r* = 7 and 58 special rows. Output rows split into 32,768 NF4, 65,536 NF3, 101,696 trellis rows at *r* = 8 and 58 special rows.
 - **Other tensors.** Routers and message gates use eight bits in groups of 64. Norms, short convolutions and other small tensors include BF16 and FP32 data.
 
