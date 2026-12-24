@@ -2,7 +2,7 @@
 
 # What four bits can buy
 
-**Terms**　[Weight](glossary.md#weight) · [Quantization](glossary.md#quant) · [bpw](glossary.md#bpw) · [INT4 and NF4](glossary.md#formats) · [Scalar code](glossary.md#scalar) · [Vector code](glossary.md#vector) · [Scale](glossary.md#scale) · [GGUF](glossary.md#gguf) · [Trellis](glossary.md#trellis) · [GPTQ / QTIP](glossary.md#method) · [Expert](glossary.md#expert)
+**Terms**　[Weight](glossary.md#weight) · [Quantization](glossary.md#quant) · [Scalar](glossary.md#scalar) · [Vector](glossary.md#vector) · [INT4 and NF4](glossary.md#formats) · [Scale](glossary.md#scale) · [Trellis](glossary.md#trellis)
 
 INT4 spends **16 bits on four weights**. At its lowest rate Neutrino-2 spends **four new bits for all four**. The difference is what each code chooses.
 
@@ -16,7 +16,7 @@ INT4 spends **16 bits on four weights**. At its lowest rate Neutrino-2 spends **
 | INT2 | 8 | 0.35 | −0.35 | 1.05 | −1.05 |
 | Sign only | 4 | 0.555 | −0.555 | 0.555 | −0.555 |
 
-Here INT4 and INT2 space their levels evenly from −1.05 to +1.05. NF4 places more levels near zero and uses 1.05 as the scale. It preserves 0.10 better than INT4 but moves 0.95 further. Sign codes share one magnitude, the mean absolute value. [Reproduce these examples](../tools/baselines.py).
+Here INT4 and INT2 space their levels evenly from −1.05 to +1.05. NF4 places more levels near zero and uses 1.05 as the scale. NF4 keeps 0.10 closer to the input. At 0.95 its error is 0.10 versus 0.04 for INT4. Sign codes share one magnitude, the mean absolute value. [Reproduce these examples](../tools/baselines.py).
 
 ## Choosing numbers together
 
@@ -28,7 +28,7 @@ Here INT4 and INT2 space their levels evenly from −1.05 to +1.05. NF4 places m
 
 Four sign bits give a fixed set of 16 patterns. Neutrino-2 at four bits per step also has **16 choices**, but the previous bits determine *which* 16 rows of a 65,536-row table are available. Each row can contain four different magnitudes. [See the moving window](trellis.md).
 
-The tables above count codes only. [GPTQ](https://arxiv.org/abs/2210.17323) describes how to choose codes while accounting for error. It can produce INT4 weights.
+The tables above count codes only. [GPTQ](glossary.md#method) ([paper](https://arxiv.org/abs/2210.17323)) describes how to choose codes while accounting for error. It can produce INT4 weights.
 
 ## Expert storage including scales
 

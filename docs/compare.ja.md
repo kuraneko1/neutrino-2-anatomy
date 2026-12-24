@@ -2,7 +2,7 @@
 
 # 4 ビットで何を表せるか
 
-**用語**　[重み](glossary.ja.md#weight) · [量子化](glossary.ja.md#quant) · [平均ビット数](glossary.ja.md#bpw) · [INT4 と NF4](glossary.ja.md#formats) · [スカラー量子化](glossary.ja.md#scalar) · [ベクトル量子化](glossary.ja.md#vector) · [スケール](glossary.ja.md#scale) · [GGUF](glossary.ja.md#gguf) · [トレリス](glossary.ja.md#trellis) · [GPTQ / QTIP](glossary.ja.md#method) · [Expert](glossary.ja.md#expert)
+**用語**　[重み](glossary.ja.md#weight) · [量子化](glossary.ja.md#quant) · [スカラー](glossary.ja.md#scalar) · [ベクトル](glossary.ja.md#vector) · [INT4 と NF4](glossary.ja.md#formats) · [スケール](glossary.ja.md#scale) · [トレリス](glossary.ja.md#trellis)
 
 普通の INT4 は**重み 4 個に 16 ビット**使う。Neutrino-2 は最小なら**追加 4 ビット**で済む。違いは、一つの番号で何を選ぶかにある。
 
@@ -16,7 +16,7 @@
 | INT2 | 8 | 0.35 | −0.35 | 1.05 | −1.05 |
 | 正負のみ | 4 | 0.555 | −0.555 | 0.555 | −0.555 |
 
-この例の INT4 と INT2 は −1.05 から +1.05 まで等間隔に候補を置く。NF4 は 1.05 を倍率に使い、0 付近の候補を多く取る。INT4 と比べると 0.10 は元に近いが、0.95 は逆に遠くなる。正負だけを記録する例では4 個すべてに絶対値の平均 0.555 を使った。[例の計算式](../tools/baselines.py)
+この例の INT4 と INT2 は −1.05 から +1.05 まで等間隔に候補を置く。NF4 は 1.05 を倍率に使い、0 付近の候補を多く取る。0.10 は NF4 の方が元に近い。0.95 では NF4 の誤差が 0.10、INT4 は 0.04 になる。正負だけを記録する例では4 個すべてに絶対値の平均 0.555 を使った。[例の計算式](../tools/baselines.py)
 
 ## 数値を組で選ぶ
 
@@ -28,7 +28,7 @@
 
 正負だけの 4 ビットで選べるのは固定の 16 通り。Neutrino-2 で 4 ビットずつ進む場合も**候補は 16 通り**だが、表の 65,536 行からどの 16 行を選べるかが直前のビットで変わる。1 行の中でも 4 個の値が別々の大きさを持てる。[窓が動く図を見る](trellis.ja.md)
 
-ここまでは符号だけの比較。[GPTQ](https://arxiv.org/abs/2210.17323) は丸め誤差を考慮して番号を決める手法で、INT4 などと組み合わせて使う。
+ここまでは符号だけの比較。[GPTQ](glossary.ja.md#method)（[論文](https://arxiv.org/abs/2210.17323)） は丸め誤差を考慮して番号を決める手法で、INT4 などと組み合わせて使う。
 
 ## 倍率も含めると何 GB か
 

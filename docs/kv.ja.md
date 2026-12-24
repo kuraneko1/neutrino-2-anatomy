@@ -2,9 +2,9 @@
 
 # Fermion-KV の計算式
 
-**用語**　[カーネルと AIR](glossary.ja.md#kernel) · [チャネルとブロック](glossary.ja.md#channel) · [白色化](glossary.ja.md#whiten) · [標準偏差 σ](glossary.ja.md#sigma) · [RMS](glossary.ja.md#norm) · [Hadamard](glossary.ja.md#rotation) · [ソフトマックス](glossary.ja.md#softmax) · [QJL](glossary.ja.md#qjl) · [Lloyd–Max 法](glossary.ja.md#lloyd) · [L2](glossary.ja.md#error)
+**用語**　[カーネル](glossary.ja.md#kernel) · [白色化](glossary.ja.md#whiten) · [α](glossary.ja.md#alpha) · [RMS](glossary.ja.md#norm) · [ソフトマックス](glossary.ja.md#softmax) · [QJL](glossary.ja.md#qjl) · [Lloyd–Max 法](glossary.ja.md#lloyd)
 
-概要は [KV の章](cache.ja.md)を参照。ここでは 0.3.19 の Metal 計算をたどる。命令番号は LLVM 22 での表示に基づく。
+概要は [KV の章](cache.ja.md)を参照。ここでは 0.3.19 の Metal 計算をたどる。バイナリを静的に解析し、計算は CPU で模擬した。Apple 実機での検証は行っていない。命令番号は LLVM 22 での表示に基づく。
 
 ## 他の KV 圧縮との違い
 

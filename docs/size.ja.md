@@ -2,7 +2,7 @@
 
 # どこを小さくしたのか
 
-**用語**　[Expert](glossary.ja.md#expert) · [層とパス](glossary.ja.md#loop) · [トークンとコンテキスト](glossary.ja.md#token) · [KV キャッシュ](glossary.ja.md#kv) · [BF16 / FP16](glossary.ja.md#float) · [平均ビット数](glossary.ja.md#bpw)
+**用語**　[Expert](glossary.ja.md#expert) · [層とパス](glossary.ja.md#loop) · [トークンとコンテキスト](glossary.ja.md#token) · [KV キャッシュ](glossary.ja.md#kv) · [BF16 と FP16](glossary.ja.md#float) · [平均ビット数](glossary.ja.md#bpw)
 
 **24 層は残っている。** 各層に 128 個の Expert があり、1 トークンにつき 8 個を使う。選ぶ数を減らすと計算量は減るが、保存時は 128 個すべての重みが要る。
 

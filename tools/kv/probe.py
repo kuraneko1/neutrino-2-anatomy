@@ -4,11 +4,14 @@ import json
 import sys
 from pathlib import Path
 
-from whiten import decode, rotation, seal
+from inputs import check_inputs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from n2 import DEFAULT
 from runtime import locate
+
+weights = check_inputs(DEFAULT)
+from whiten import decode, rotation, seal
 
 locate()
 import numpy as np
@@ -17,7 +20,7 @@ from _gpu import _codec as c
 from _gpu import _model as m
 from tokenizers import Tokenizer
 
-root = Path(DEFAULT).parent
+root = weights.parent
 tokens = (
     Tokenizer.from_file(str(root / "tokenizer.json"))
     .encode((root / "README.md").read_text(encoding="utf-8"))
@@ -25,7 +28,7 @@ tokens = (
 )
 assert len(tokens) >= 3072
 torch.set_grad_enabled(False)
-w = c.load_packed_weights(DEFAULT, device="cpu", memory_mode="compact")
+w = c.load_packed_weights(str(weights), device="cpu", memory_mode="compact")
 model = m.Neutrino2ForgeModel(w).eval()
 
 

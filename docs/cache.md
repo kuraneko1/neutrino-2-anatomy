@@ -2,7 +2,7 @@
 
 # What the cache keeps
 
-**Terms**　[KV cache](glossary.md#kv) · [Token and context](glossary.md#token) · [Attention](glossary.md#attention) · [BF16 / FP16](glossary.md#float) · [Channel and block](glossary.md#channel) · [Standard deviation](glossary.md#sigma) · [Hadamard](glossary.md#rotation) · [RMS](glossary.md#norm) · [L2](glossary.md#error)
+**Terms**　[KV cache](glossary.md#kv) · [Attention](glossary.md#attention) · [Channel and block](glossary.md#channel) · [σ](glossary.md#sigma) · [RMS](glossary.md#norm) · [Relative L2](glossary.md#error)
 
 **The 4.80 GB file is only the starting point.** As the conversation grows, the model keeps a key to find each past token and a value to retrieve its information. This memory grows separately from the weights.
 

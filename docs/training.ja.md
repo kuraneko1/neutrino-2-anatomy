@@ -2,7 +2,7 @@
 
 # 追加学習の痕跡はあるか
 
-**用語**　[FP32 / BF16](glossary.ja.md#precision) · [Attention sink](glossary.ja.md#sink) · [KV キャッシュ](glossary.ja.md#kv) · [畳み込み](glossary.ja.md#conv) · [ルータとバイアス](glossary.ja.md#router) · [L2](glossary.ja.md#error) · [低ランク補正](glossary.ja.md#rank) · [QAT と蒸留](glossary.ja.md#training)
+**用語**　[FP32 と BF16](glossary.ja.md#precision) · [Attention sink](glossary.ja.md#sink) · [フィルタ](glossary.ja.md#conv) · [ルータ](glossary.ja.md#router) · [相対 L2](glossary.ja.md#error) · [低ランク補正](glossary.ja.md#rank) · [QAT と蒸留](glossary.ja.md#training)
 
 **低ビット化していない重みにも差があった。** その差だけで追加学習を行ったかどうかは決められない。
 
@@ -17,13 +17,13 @@
 | KV 用フィルタの生成行列 | 90.00% | 1.4347% |
 | ルータのバイアス | 0% | 0% |
 
-フィルタの値はほぼすべて変わった。ところが元の大きさに対する変化幅は、変わった箇所の少ない Attention sink の方が**約 178 倍大きい**。
+Attention 後のフィルタはほぼ全要素が変わった。変化した割合が低い Attention sink の方が、相対 L2 差はこのフィルタの **約 178 倍**だった。
 
 ## 丸めだけで説明できるか
 
-Attention sink は両方とも BF16。フィルタも元の BF16 に丸め直して比べたが、**36.74%** の値に差が残った。
+Attention sink の保存精度は双方とも BF16。一方、短いフィルタの値を元の BF16 に丸め直すと、Attention 後は **36.74%**、特徴を加工する段の後は **58.23%** の値に差が残った。
 
-別の重みから出発した可能性、倍率の調整、精度を回復するための追加学習が考えられる。ランク 32 の補正は[学習なしでも計算できる](https://arxiv.org/abs/2410.21271)。学習ログや途中の重みがないため、QAT や蒸留の有無、固定した層は特定できない。
+別の重みから出発した可能性、倍率の調整、[精度回復のための追加学習](glossary.ja.md#recovery)が考えられる。ランク 32 の補正は[学習なしでも計算できる](https://arxiv.org/abs/2410.21271)。学習ログや途中の重みがないため、QAT や蒸留の有無、固定した層は特定できない。
 
 [比較方法](weights.ja.md#comparison) · [実測値](../data/weight_diff.txt)
 

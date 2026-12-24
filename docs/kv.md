@@ -2,9 +2,9 @@
 
 # Inside Fermion-KV
 
-**Terms**　[Kernel](glossary.md#kernel) · [Channel and block](glossary.md#channel) · [Whitening](glossary.md#whiten) · [Standard deviation](glossary.md#sigma) · [RMS](glossary.md#norm) · [Hadamard](glossary.md#rotation) · [Softmax](glossary.md#softmax) · [QJL](glossary.md#qjl) · [Lloyd–Max](glossary.md#lloyd) · [L2](glossary.md#error)
+**Terms**　[Kernel](glossary.md#kernel) · [Whitening](glossary.md#whiten) · [α](glossary.md#alpha) · [RMS](glossary.md#norm) · [Softmax](glossary.md#softmax) · [QJL](glossary.md#qjl) · [Lloyd–Max](glossary.md#lloyd)
 
-Start with the [cache chapter](cache.md). These equations reconstruct the Metal path in version 0.3.19. Instruction numbers refer to LLVM 22.
+Start with the [cache chapter](cache.md). These equations reconstruct the Metal path in version 0.3.19. We inspected the binaries statically and simulated the math on CPU. No Apple hardware was tested. Instruction numbers refer to LLVM 22.
 
 ## How other KV codecs differ
 

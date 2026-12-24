@@ -2,7 +2,7 @@
 
 # Did they train it again?
 
-**Terms**　[FP32 / BF16](glossary.md#precision) · [Attention sink](glossary.md#sink) · [KV cache](glossary.md#kv) · [Convolution](glossary.md#conv) · [Router](glossary.md#router) · [L2](glossary.md#error) · [Low-rank correction](glossary.md#rank) · [QAT and distillation](glossary.md#training)
+**Terms**　[FP32 and BF16](glossary.md#precision) · [Attention sink](glossary.md#sink) · [Filter](glossary.md#conv) · [Router](glossary.md#router) · [Relative L2](glossary.md#error) · [Low-rank correction](glossary.md#rank) · [QAT and distillation](glossary.md#training)
 
 **The public weights changed outside the low-bit matrices.** That leaves open whether Fermion ran additional training.
 
@@ -17,13 +17,13 @@ We compared 38.8 million values across all 24 layers. That covers only **0.15% o
 | KV filter generator | 90.00% | 1.4347% |
 | Router bias | 0% | 0% |
 
-Nearly every filter value changed. The sink changed in fewer places, but its relative change was **about 178 times larger**.
+Almost every post-attention filter value changed. The sink changed in fewer places but had **178 times the relative L2 difference** of that filter.
 
 ## Could it just be rounding?
 
-The sink uses BF16 in both files. Rounding the new filter back to the original BF16 precision still left **36.74%** of its values different.
+The sink uses BF16 in both files. Separately, rounding the short filters back to BF16 left **36.74%** of values after attention and **58.23%** after the feed-forward stage different.
 
-A different starting checkpoint, numerical rescaling or recovery training could explain the differences. Even the rank-32 corrections can be [computed without training](https://arxiv.org/abs/2410.21271). No logs or intermediate weights establish QAT, distillation or which layers were frozen.
+A different starting checkpoint, numerical rescaling or [recovery training](glossary.md#recovery) could explain the differences. Even the rank-32 corrections can be [computed without training](https://arxiv.org/abs/2410.21271). No logs or intermediate weights establish QAT, distillation or which layers were frozen.
 
 [Comparison method](weights.md#comparison) · [Measurements](../data/weight_diff.txt)
 

@@ -2,7 +2,7 @@
 
 # 重みの形式と復号手順
 
-**用語**　[ヘッダと本体](glossary.ja.md#layout) · [SHA-256](glossary.ja.md#hash) · [テンソルと投影](glossary.ja.md#tensor) · [GU と Down](glossary.ja.md#gu) · [状態と符号表](glossary.ja.md#state) · [タイルと循環参照](glossary.ja.md#tile) · [Hadamard](glossary.ja.md#rotation) · [低ランク補正](glossary.ja.md#rank) · [FP32 / BF16](glossary.ja.md#precision) · [GPTQ / QTIP](glossary.ja.md#method)
+**用語**　[ヘッダと本体](glossary.ja.md#layout) · [補助テンソル](glossary.ja.md#side) · [状態](glossary.ja.md#state) · [ステップ幅](glossary.ja.md#rate) · [α](glossary.ja.md#alpha) · [最大絶対値](glossary.ja.md#absmax) · [Hadamard](glossary.ja.md#rotation)
 
 [層別データ](../data/analysis.json) · [解析コード](../tools/n2.py)
 
@@ -91,7 +91,7 @@ Expert の配列は合計 **4,119,198,720 バイト**。符号に 4,090,881,024 
 
 ## 比較方法
 
-[公式 Inkling-2-Mini の固定リビジョン](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) の safetensors から比較対象だけを HTTP Range で取得した。Neutrino-2 の side 475 件とルータバイアスを比較。層名・投影名を対応させ、格納順が異なる FP32 query 104 本はコサイン類似度最大の対応が一対一であることを確認した。最小コサイン類似度は 0.9999946。比較対象には MoE 本体・主要な Attention 投影・語彙行列を含めていない。 相対 L2 差は差分のノルムを元のテンソルのノルムで割った値。
+[公式 Inkling-2-Mini の固定リビジョン](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) の safetensors から比較対象だけを HTTP Range で取得した。補助テンソルとルータバイアスの全 38,797,824 個の値を比較。層名・投影名を対応させ、格納順が異なる FP32 query 104 本はコサイン類似度最大の対応が一対一であることを確認した。最小コサイン類似度は 0.9999946。比較対象には MoE 本体・主要な Attention 投影・語彙行列を含めていない。 相対 L2 差は差分のノルムを公式 Inkling のテンソルのノルムで割った値。
 
 | テンソル | 異なる要素数 / 全要素数 | 相対 L2 差 |
 |---|---:|---:|

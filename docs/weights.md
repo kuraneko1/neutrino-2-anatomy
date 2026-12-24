@@ -2,7 +2,7 @@
 
 # Weight format reference
 
-**Terms**　[Header](glossary.md#layout) · [SHA-256](glossary.md#hash) · [Tensor and projection](glossary.md#tensor) · [GU and Down](glossary.md#gu) · [State](glossary.md#state) · [Tile](glossary.md#tile) · [Hadamard](glossary.md#rotation) · [Low-rank correction](glossary.md#rank) · [FP32 / BF16](glossary.md#precision) · [GPTQ / QTIP](glossary.md#method)
+**Terms**　[Header and payload](glossary.md#layout) · [Side tensors](glossary.md#side) · [State](glossary.md#state) · [Bits per step](glossary.md#rate) · [α](glossary.md#alpha) · [Absmax](glossary.md#absmax) · [Hadamard](glossary.md#rotation)
 
 [Per-layer data](../data/analysis.json) · [Reader](../tools/n2.py)
 
@@ -101,7 +101,7 @@ The closest published reference is [QTIP](https://arxiv.org/abs/2406.11235). Its
 
 ## Comparing checkpoints
 
-We compared 475 side entries plus router biases against a [pinned official checkpoint](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c). For 104 reordered residual and loop queries, nearest cosine matches formed a one-to-one mapping with minimum cosine 0.9999946. Relative L2 means the difference norm divided by the original tensor norm.
+We compared all side tensors and router biases (38,797,824 values) against a [pinned official checkpoint](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c). For 104 reordered residual and loop queries, nearest cosine matches formed a one-to-one mapping with minimum cosine 0.9999946. Relative L2 means the difference norm divided by the Inkling tensor norm.
 
 | Tensor | Different elements | Relative L2 |
 |---|---:|---:|

@@ -2,7 +2,7 @@
 
 # 過去の情報をどう残すか
 
-**用語**　[KV キャッシュ](glossary.ja.md#kv) · [トークンとコンテキスト](glossary.ja.md#token) · [Attention](glossary.ja.md#attention) · [BF16 / FP16](glossary.ja.md#float) · [チャネルとブロック](glossary.ja.md#channel) · [標準偏差 σ](glossary.ja.md#sigma) · [Hadamard](glossary.ja.md#rotation) · [RMS](glossary.ja.md#norm) · [L2](glossary.ja.md#error)
+**用語**　[KV キャッシュ](glossary.ja.md#kv) · [Attention](glossary.ja.md#attention) · [チャネルとブロック](glossary.ja.md#channel) · [σ](glossary.ja.md#sigma) · [RMS](glossary.ja.md#norm) · [相対 L2](glossary.ja.md#error)
 
 **4.80 GB はモデルを保存する容量だ。** 会話が伸びると、過去のトークンを探す目印の Key と、読み出す情報の Value が増える。これが重みとは別に必要なメモリだ。
 

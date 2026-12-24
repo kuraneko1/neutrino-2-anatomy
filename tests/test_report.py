@@ -87,7 +87,7 @@ class ReportTests(unittest.TestCase):
                 if url.startswith("https://"):
                     continue
                 file, _, anchor = url.partition("#")
-                path = (p.parent / file).resolve()
+                path = (p.parent / file).resolve() if file else p
                 with self.subTest(page=p.name, link=url):
                     self.assertTrue(path.exists(), url)
                     if anchor:

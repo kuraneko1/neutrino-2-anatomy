@@ -2,7 +2,7 @@
 
 # How the decoder reuses bits
 
-**Terms**　[Trellis](glossary.md#trellis) · [State](glossary.md#state) · [Tile](glossary.md#tile) · [GU and Down](glossary.md#gu) · [bpw](glossary.md#bpw) · [GPTQ / QTIP](glossary.md#method) · [Scale](glossary.md#scale)
+**Terms**　[Bits per step](glossary.md#rate) · [Trellis](glossary.md#trellis) · [State](glossary.md#state) · [Tile](glossary.md#tile) · [GU and Down](glossary.md#gu) · [Scale](glossary.md#scale)
 
 **A 16-bit window moves four bits at a time.** At the lowest rate each window returns four numbers. The first window borrows its leading bits from the end of the same tile.
 

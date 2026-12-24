@@ -2,7 +2,7 @@
 
 # Where the savings come from
 
-**Terms**　[Expert](glossary.md#expert) · [Layer](glossary.md#loop) · [Token and context](glossary.md#token) · [KV cache](glossary.md#kv) · [BF16 / FP16](glossary.md#float) · [bpw](glossary.md#bpw)
+**Terms**　[Expert](glossary.md#expert) · [Layer and pass](glossary.md#loop) · [Token and context](glossary.md#token) · [KV cache](glossary.md#kv) · [BF16 and FP16](glossary.md#float) · [Bits per weight](glossary.md#bpw)
 
 **The 24 layers are still there.** The model keeps all 128 experts per layer and selects eight for each token. Selecting fewer experts saves work at inference time. The checkpoint must still store all of them.
 

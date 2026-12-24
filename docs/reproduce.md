@@ -2,76 +2,118 @@
 
 # Reproduce the results
 
-**Terms**　[SHA-256](glossary.md#hash) · [Kernel](glossary.md#kernel) · [PTX and SASS](glossary.md#kerneltools) · [GGUF](glossary.md#gguf) · [KV cache](glossary.md#kv) · [BF16 / FP16](glossary.md#float)
+**Terms**　[Revision](glossary.md#pin) · [HTTP Range](glossary.md#range) · [SHA-256](glossary.md#hash) · [Kernel](glossary.md#kernel) · [PTX and SASS](glossary.md#kerneltools) · [GGUF](glossary.md#gguf) · [KV cache](glossary.md#kv)
 
-Run from the repository root. The basic tests are offline. Steps that need the server weights, compiled extension or network are identified below. Use a separate Python environment for the vendor runtime if needed. The scripts use paths on the current machine.
+Run from the repository root. Use the same activated Python environment and shell throughout. Sections 1 and 2 need no model files.
 
-## Inputs
+## 1. Offline tests
 
-The reference run used Linux x86-64, Python 3.12, fermion-research 0.3.19, PyTorch 2.16.0, NumPy 2.5.5 and tokenizers 0.23.3 for the model probe. For the comparison, the ranged downloads and aggregation were run separately from CPU extraction. The comparison wrapper runs both on one machine. Obtain [Neutrino-2 from Fermion Research](https://huggingface.co/FermionResearch/Neutrino-2) separately and review the applicable [weights license](https://huggingface.co/FermionResearch/Neutrino-2/blob/main/LICENSE.md) and runtime terms.
-
-## 1. Offline checks
-
-NumPy is sufficient. Tests cover circular state extraction, metadata checks, rate totals, cache allocations and attention identities. SciPy is optional for the Lloyd–Max comparison.
+Use Python 3.12 and NumPy. The tests finish with `OK`. The optional centroid check also needs SciPy.
 
 ```bash
+mkdir -p scratch
 python3 -m unittest discover -s tests -v
 python3 tools/kv/whiten.py
-python3 tools/kv/centroids.py  # optional / 任意
 ```
 
-## 2. Server checkpoint
+Optional · `python3 tools/kv/centroids.py`
 
-Set N2_WEIGHTS to a local file. The first command after setting the variable reads the entire file to verify the payload hashes. Compare the final SHA-256 with the input hashes at the end. The last two commands need PyTorch and NumPy. The positional path can also be supplied directly to n2.py.
+## 2. File sizes and rounding
+
+Standard Python downloads GGUF metadata and only the first 148,416 bytes of the Inkling checkpoint. Both comparisons should be silent. [Sizes and examples](../data/baselines.json) · [Inkling counts](../data/inkling.json)
 
 ```bash
-export N2_WEIGHTS=/path/to/neutrino-2-server.weights
-python3 tools/n2.py --verify
-python3 tools/n2.py --index
+python3 tools/baselines.py > scratch/baselines.json
+diff -u data/baselines.json scratch/baselines.json
+python3 tools/inkling.py > scratch/inkling.json
+diff -u data/inkling.json scratch/inkling.json
+```
+
+## 3. Pin the model inputs
+
+Use the [original experiment snapshot](https://huggingface.co/FermionResearch/Neutrino-2/tree/e87d1b65e4c7826f1b94d3e6a7d904edee421da0) from Fermion Research. Its README supplies the text for the KV probe. The current model card can change. Keep `README.md` and `tokenizer.json` beside the server file. Review the [model terms](https://huggingface.co/FermionResearch/Neutrino-2/blob/e87d1b65e4c7826f1b94d3e6a7d904edee421da0/LICENSE.md) and the separate runtime terms.
+
+<details>
+<summary>Download just these three files with huggingface_hub · 4.8 GB</summary>
+
+```bash
+python3 -m pip install huggingface_hub
+python3 - <<'PYTHON'
+from huggingface_hub import snapshot_download
+print(snapshot_download(
+    "FermionResearch/Neutrino-2",
+    revision="e87d1b65e4c7826f1b94d3e6a7d904edee421da0",
+    allow_patterns=["neutrino-2-server.weights", "tokenizer.json", "README.md"],
+))
+PYTHON
+```
+
+</details>
+
+Replace the directory below with the printed snapshot path or an existing local directory. Export it again in each new shell. The first check covers the two companion files. The second reads all weights and verifies every chunk.
+
+```bash
+export N2_WEIGHTS=/absolute/path/to/neutrino-2-server.weights
+python3 tools/kv/inputs.py "$N2_WEIGHTS"
+python3 tools/n2.py --verify > scratch/analysis.json
+diff -u data/analysis.json scratch/analysis.json
+```
+
+## 4. Decode one expert
+
+NumPy and PyTorch suffice. The arguments select layer, projection and expert ID. `--rotated` skips the inverse rotation. A partial read skips the full bucket hash, so verify separately.
+
+```bash
 python3 tools/n2.py --expert 6 gu 7
 python3 tools/n2.py --expert 6 dn 7 --rotated
+python3 tools/n2.py --index > scratch/index.json
 ```
 
-The expert arguments specify the zero-based layer, projection and expert ID. The decoder reads a slice from a rate bucket. Run the full check separately to authenticate every chunk against its recorded digest. The optional `--out` writes one new NumPy file. The tool does not export a full inference model.
+Add `--out scratch/gu.npy` to the first command to save a new FP32 matrix. Existing files are protected.
 
-## 3. CPU reference checks
+## 5. CPU reference checks
 
-These commands import the Linux vendor extension and load the compact checkpoint on CPU. Leave tokenizer.json and the exact model README.md beside the checkpoint. An updated README changes the token sequences. Compare the console output with [validation.txt](../data/validation.txt) and [kv.json](../data/kv.json). Numerical differences are possible across PyTorch or BLAS builds.
+Steps 5 and 6 need the Linux x86-64 extension for CPython 3.12. The reference run used the versions below. The probe checks its two companion files before loading weights. [CPU checks](../data/validation.txt) · [Layer 0](../data/kv.json)
 
 ```bash
-OMP_NUM_THREADS=2 python3 tools/validate.py
-OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python3 tools/kv/probe.py
+python3 -m pip install fermion-research==0.3.19 tokenizers==0.23.3 torch==2.16.0 numpy==2.5.5 requests
+export CUDA_VISIBLE_DEVICES="" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4
+python3 tools/validate.py > scratch/validation.txt
+diff -u data/validation.txt scratch/validation.txt
+python3 tools/kv/probe.py > scratch/kv.json
+diff -u data/kv.json scratch/kv.json
 ```
 
-## 4. Original model comparison
+Floating-point output may vary across PyTorch or BLAS builds.
 
-This step downloads selected tensor ranges. It requires requests, the same server checkpoint and the Linux extension. It uses HTTP Range requests to [Inkling-2-Mini at the pinned revision](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c). The script removes temporary tensor slices and writes weight_diff.csv and weight_diff.txt in the working directory. The checked-in copies remain under data/.
+## 6. Compare against Inkling
+
+Keep `N2_WEIGHTS` exported. The script requests selected byte ranges from [Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c), removes temporary slices and overwrites two result files in the working directory. Run it inside scratch to keep the outputs separate.
 
 ```bash
-./tools/comparison/run.sh
+(cd scratch && ../tools/comparison/run.sh)
+diff -u data/weight_diff.csv scratch/weight_diff.csv
+diff -u data/weight_diff.txt scratch/weight_diff.txt
 ```
 
-## 5. Kernel inspection and figures
+## 7. Optional tools
 
-The optional Metal inspection uses llvmlite with LLVM 22. The arm64 host disassembly used llvm-objdump 18. For the NVIDIA kernels use cuobjdump from the CUDA toolkit. Set N2_NATIVE to the installed fermion/_neutrino2 directory. The figure script reads the committed data and regenerates all five PNGs using Matplotlib and Noto Sans CJK JP.
+Run `python3 tools/figures.py` to overwrite the PNGs using the recorded JSON and Matplotlib. Install Noto Sans CJK JP for Japanese labels.
+
+<details>
+<summary>Inspect the binaries without executing their kernels</summary>
+
+llvmlite (LLVM 22) · llvm-objdump 18 · CUDA Toolkit
 
 ```bash
 export N2_NATIVE=/path/to/fermion/_neutrino2
-python3 tools/kv/metal.py "$N2_NATIVE/native/fermion_n2.metallib" fv51_kv_seal_blk
-llvm-objdump-18 --macho -d --no-show-raw-insn "$N2_NATIVE/native/libfermion_n2.dylib"
-cuobjdump -ptx "$N2_NATIVE/_gpu/native/libneutrino2_gpu.so"
-cuobjdump -sass -arch sm_80 "$N2_NATIVE/_gpu/native/libneutrino2_gpu.so"
-python3 tools/figures.py
+python3 tools/kv/metal.py "$N2_NATIVE/native/fermion_n2.metallib" fv51_kv_seal_blk > scratch/seal.ll
+llvm-objdump-18 --macho -d --no-show-raw-insn "$N2_NATIVE/native/libfermion_n2.dylib" > scratch/host.txt
+cuobjdump -ptx "$N2_NATIVE/_gpu/native/libneutrino2_gpu.so" > scratch/kernel.ptx
+cuobjdump -sass -arch sm_80 "$N2_NATIVE/_gpu/native/libneutrino2_gpu.so" > scratch/kernel.sass
 ```
 
-## File size comparison
-
-These commands fetch file metadata and the original safetensors header. They also compute the fixed-width expert estimates. Compare with [the recorded bytes](../data/baselines.json).
-
-```bash
-python3 tools/baselines.py
-python3 tools/inkling.py
-```
+</details>
 
 <details>
 <summary>Input hashes</summary>
@@ -79,6 +121,7 @@ python3 tools/inkling.py
 | Input | SHA-256 |
 |---|---|
 | neutrino-2-server.weights | `6829da9862772172c0b299a882e1529d4fbdf615f32700a428912c63bdeac7be` |
+| tokenizer.json | `7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6` |
 | Model card / README.md | `7d93704fec8e99d0088398d9140e0ac7926fce7aeab721004b6dd1e7f10681e2` |
 | _gpu/_model (CPython 3.12) | `56a8ecf58b02944a91e1304e66a71fe827249a5013a7624e5520b1a2690eb574` |
 | _gpu/_codec (CPython 3.12) | `fe30475b048fe6d39e9fb4b1a8b8bdb18d49f7429c92861761137600da5f7e52` |

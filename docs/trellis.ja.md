@@ -2,7 +2,7 @@
 
 # 前のビットをどう使うか
 
-**用語**　[トレリス](glossary.ja.md#trellis) · [状態と符号表](glossary.ja.md#state) · [タイルと循環参照](glossary.ja.md#tile) · [GU と Down](glossary.ja.md#gu) · [平均ビット数](glossary.ja.md#bpw) · [GPTQ / QTIP](glossary.ja.md#method) · [スケール](glossary.ja.md#scale)
+**用語**　[ステップ幅](glossary.ja.md#rate) · [トレリス](glossary.ja.md#trellis) · [状態](glossary.ja.md#state) · [タイル](glossary.ja.md#tile) · [GU と Down](glossary.ja.md#gu) · [スケール](glossary.ja.md#scale)
 
 **幅 16 ビットの窓を 4 ビットずつ動かす。** これは最も少ないビットで保存した場合の例だ。窓を一つ読むたびに表から 4 個の値が出る。最初の窓で足りない分は同じタイルの末尾から取る。
 
