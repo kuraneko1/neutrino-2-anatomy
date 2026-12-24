@@ -19,6 +19,8 @@ def kernels():
             for x in [
                 b"fv51_kv_seal_blk",
                 b"fv51_attn_splitk_k3v2P",
+                b"fv51_attn_splitk_k2v2P",
+                b"fv51_attn_splitk_k4v3P",
                 b"fv51_kv_qkv_prep_tiered",
                 b"fv51_attn_splitk_k4v2P",
             ]

@@ -1,10 +1,10 @@
 [**日本語版**](trellis.ja.md)　·　[Contents](../README.md)　·　03
 
-# How the decoder reuses bits
+# How can four bits be enough?
 
 **Terms**　[Bits per step](glossary.md#rate) · [Trellis](glossary.md#trellis) · [State](glossary.md#state) · [Tile](glossary.md#tile) · [GU and Down](glossary.md#gu) · [Scale](glossary.md#scale)
 
-**A 16-bit window moves four bits at a time.** At the lowest rate each window returns four numbers. The first window borrows its leading bits from the end of the same tile.
+**A [16-bit window](glossary.md#state) moves four bits at a time.** At the lowest rate each window returns four numbers. The decoder expands a 1,024-row table to 65,536 rows using sign flips and shifts. The first window borrows its leading bits from the end of the [same tile](glossary.md#tile).
 
 ![Two windows overlap by twelve bits](../figures/window.png)
 
@@ -26,10 +26,10 @@ A longer step gives more choices. Each tile holds 144 groups of four weights, so
 
 ## What gets its own rate?
 
-Each expert has two fixed rates. GU and Down differ in **1,202 of 3,072** experts. GU has twice as many weights. Weighting the two accordingly gives **1.338 bits per weight** for codes and **1.347** including scales and rate arrays.
+Each layer has 128 experts. Across 24 layers that makes 3,072 layer–expert pairs. [GU and Down](glossary.md#gu) have different fixed rates in **1,202 pairs**. GU has twice as many weights. Weighting the two accordingly gives **1.338 bits per weight** for codes and **1.347** including scales and rate arrays.
 
 [Follow the example through the decoder](weights.md#example) · [All rate pairs](weights.md#rates)
 
 ---
 
-[Contents](../README.md)　·　[Did they train it again? →](training.md)
+[Contents](../README.md) · [Was there extra training? →](training.md)

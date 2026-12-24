@@ -1,10 +1,10 @@
 [**日本語版**](size.ja.md)　·　[Contents](../README.md)　·　02
 
-# Where the savings come from
+# What does 10.87× mean?
 
 **Terms**　[Expert](glossary.md#expert) · [Layer and pass](glossary.md#loop) · [Token and context](glossary.md#token) · [KV cache](glossary.md#kv) · [BF16 and FP16](glossary.md#float) · [Bits per weight](glossary.md#bpw)
 
-**The 24 layers are still there.** The model keeps all 128 experts per layer and selects eight for each token. Selecting fewer experts saves work at inference time. The checkpoint must still store all of them.
+**The 24 layers are still there.** The model keeps all [128 experts](glossary.md#expert) per layer and selects eight for [each token](glossary.md#token). Selecting fewer experts saves work at inference time. The checkpoint must still store all of them.
 
 ```text
 0–5         6–17        18–23
@@ -32,4 +32,4 @@ The public file already stores most experts in four bits. It also contains visio
 
 ---
 
-[Contents](../README.md)　·　[How the decoder reuses bits →](trellis.md)
+[Contents](../README.md) · [How can four bits be enough? →](trellis.md)

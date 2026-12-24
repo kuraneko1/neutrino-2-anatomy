@@ -20,7 +20,7 @@
 | Header and two codebooks | — | 280,928 | — |
 | **Total** | **26,065,933,824** | **4,795,427,584** | **1.4718** |
 
-Scales and corrections count toward bytes only. Each logical element is counted once. The text backbone has width 2,304, expert width 1,152 and 24 query heads sharing eight KV heads of width 128.
+[Scales](glossary.md#scale) and corrections count toward bytes only. Each logical element is counted once. The native group mixes 16-bit and 32-bit values, so its average exceeds 16 bits. The text backbone has width 2,304, expert width 1,152 and 24 query heads sharing eight KV heads of width 128.
 
 <a name="scope"></a>
 
@@ -35,7 +35,13 @@ The [pinned header](../data/inkling.json) counts the expert weights packed two p
 = 26,065,933,824     text without padding
 ```
 
-At 16 bits the padded text shapes take 52.14 GB, the unpadded shapes 52.13 GB. Both give 10.87× rounded. The original file occupies 19,526,019,168 bytes, including 636,512,256 bytes of vision tensors. Each pass has its own KV history even though the middle layers reuse weights. Loop controllers use a 64-wide bottleneck. The 644,087,808 attention elements include output gates and relative-position projections.
+| 16-bit basis | GB | What it counts |
+|---|---:|---|
+| Text only | 52.13 | Stored shapes × 2 bytes |
+| Padded text | 52.14 | Adds 966 rows to each vocabulary matrix |
+| [BF16 GGUF](../data/baselines.json) | 52.23 | Actual converted file with its own layout and metadata |
+
+Both shape calculations round to 10.87×. The original 19.53 GB download includes 636,512,256 bytes of vision tensors. The loop controller has a 64-wide bottleneck. The attention count includes output gates and relative-position projections.
 
 ## Container
 
@@ -49,7 +55,7 @@ At 16 bits the padded text shapes take 52.14 GB, the unpadded shapes 52.13 GB. B
 
 The record lengths determine subsequent offsets. The [reader](../tools/n2.py) accounts for all 2,203 entries. All 1,147 payload digests matched, and the file hash matched the [published manifest](https://huggingface.co/FermionResearch/Neutrino-2/blob/main/WEIGHTS_MANIFEST.json). The zlib stream describes the layout. The large savings come from lossy coding of the matrices.
 
-### Decoding a tile
+## Decoding a tile
 
 Each physical layer stores `gu` with shape `[128, 2304, 2304]` and `dn` with shape `[128, 2304, 1152]`. The first axis is expert ID. A separate rate array for each projection selects a bucket from `p_r4` through `p_r8`. Within a bucket, count earlier IDs with that rate to locate the matrix.
 
@@ -126,4 +132,4 @@ Group-64 symmetric Q8 applied to original router weights gives 0.667% relative e
 
 ---
 
-[Contents](../README.md)　·　[Glossary](glossary.md)
+[Contents](../README.md) · [Inside Fermion-KV →](kv.md)

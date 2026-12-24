@@ -1,10 +1,10 @@
 [**English**](compare.md)　·　[目次](../README.ja.md)　·　01
 
-# 4 ビットで何を表せるか
+# 普通の INT4 とどう違うか
 
 **用語**　[重み](glossary.ja.md#weight) · [量子化](glossary.ja.md#quant) · [スカラー](glossary.ja.md#scalar) · [ベクトル](glossary.ja.md#vector) · [INT4 と NF4](glossary.ja.md#formats) · [スケール](glossary.ja.md#scale) · [トレリス](glossary.ja.md#trellis)
 
-普通の INT4 は**重み 4 個に 16 ビット**使う。Neutrino-2 は最小なら**追加 4 ビット**で済む。違いは、一つの番号で何を選ぶかにある。
+普通の [INT4](glossary.ja.md#formats) は**[重み 4 個](glossary.ja.md#weight)に 16 ビット**使う。Neutrino-2 は最小なら**追加 4 ビット**で済む。違いは、一つの番号で何を選ぶかにある。
 
 ## 数値を一つずつ丸める
 
@@ -53,4 +53,4 @@ Neutrino-2 だけが実測。ほかは表の条件で試算し、ゼロの位置
 
 ---
 
-[目次](../README.ja.md)　·　[どこを小さくしたのか →](size.ja.md)
+[目次](../README.ja.md) · [何と比べて 10.87 倍か →](size.ja.md)

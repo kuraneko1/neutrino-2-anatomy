@@ -109,6 +109,48 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(cache_bytes(False), 853180416)
         self.assertEqual(cache_bytes(True), 1010073600)
 
+    def test_default_context_bytes(self):
+        self.assertEqual(cache_bytes(False, 32768), 274366464)
+        self.assertEqual(cache_bytes(True, 32768), 318013440)
+        self.assertEqual(
+            cache_bytes(False, 32896) - cache_bytes(False, 32768), 128 * 5888
+        )
+
+    def test_online_attention_with_multiple_blocks(self):
+        # Combine uncompressed prefix and blocks with distinct means and scales.
+        rng = np.random.default_rng(3)
+        R = rotation(0, 3)
+        q = rng.normal(size=(3, 128))
+        prefix_k, prefix_v = rng.normal(size=(2, 6, 128))
+        ks, vs = [prefix_k], [prefix_v]
+        peak = np.full((len(q), 1), -np.inf)
+        total = np.zeros_like(peak)
+        out = np.zeros_like(q)
+        for i in range(5):
+            if i == 0:
+                logits = q @ prefix_k.T / np.sqrt(128)
+            else:
+                xk = rng.normal(size=(64, 128)) * np.exp(
+                    rng.normal(size=128)
+                ) + 5 * rng.normal(size=128)
+                xv = rng.normal(size=(64, 128)) + 3 * rng.normal(size=128)
+                pk = seal(xk, R, [2, 3, 4, 4][i - 1], alpha=1 if i % 2 else 0.5)
+                pv = seal(xv, R, [2, 2, 2, 3][i - 1])
+                ks.append(decode(pk, R))
+                vs.append(decode(pv, R))
+                logits = fused_scores(q, pk, R)
+            new_peak = np.maximum(peak, logits.max(axis=1, keepdims=True))
+            adjust = np.exp(peak - new_peak)
+            probs = np.exp(logits - new_peak)
+            partial = probs @ prefix_v if i == 0 else fused_values(probs, pv, R)
+            out = adjust * out + partial
+            total = adjust * total + probs.sum(axis=1, keepdims=True)
+            peak = new_peak
+        logits = q @ np.vstack(ks).T / np.sqrt(128)
+        probs = np.exp(logits - logits.max(axis=1, keepdims=True))
+        ref = (probs @ np.vstack(vs)) / probs.sum(axis=1, keepdims=True)
+        np.testing.assert_allclose(out / total, ref, atol=1e-10, rtol=0)
+
     def test_fused_attention(self):
         rng = np.random.default_rng(7)
         for length in [64, 128]:

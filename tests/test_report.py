@@ -79,6 +79,44 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(round(relative("controller_q8", 294912) * 100, 3), 3.735)
         self.assertEqual(round(relative("controller_q8", 147456) * 100, 3), 0.678)
 
+    def test_chapter_navigation(self):
+        for ext in (".md", ".ja.md"):
+            home = (ROOT / ("README" + ext)).read_text()
+            previous = None
+            for key in (
+                "compare",
+                "size",
+                "trellis",
+                "training",
+                "cache",
+                "weights",
+                "kv",
+                "reproduce",
+                "glossary",
+            ):
+                file = key + ext
+                body = (ROOT / "docs" / file).read_text()
+                title = body.split("\n# ")[1].splitlines()[0]
+                if key in {"compare", "size", "trellis", "training", "cache"}:
+                    self.assertIn(f"[{title}](docs/{file})", home)
+                if previous:
+                    self.assertIn(f"[{title} →]({file})", previous.splitlines()[-1])
+                if key != "glossary":
+                    self.assertIn(f"(glossary{ext}#", body.split("\n\n", 3)[3])
+                previous = body
+
+    def test_kv_data_in_both_editions(self):
+        results = data("kv")
+        for ext in (".md", ".ja.md"):
+            text = (ROOT / "docs" / ("kv" + ext)).read_text().replace("**", "")
+            offset = 0
+            for key in ("rotate", "center", "standard", "sqrt", "no_match"):
+                row = " | ".join(
+                    f"{results[key][metric] * 100:.2f}%"
+                    for metric in ("K", "V", "attention")
+                )
+                offset = text.index(row, offset) + len(row)
+
     def test_links(self):
         pages = [*ROOT.glob("README*.md"), *(ROOT / "docs").glob("*.md")]
         for p in pages:

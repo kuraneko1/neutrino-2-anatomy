@@ -10,10 +10,10 @@
 
 ## どれほど変わったか
 
-| [元の Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) との比較 | 値が違う割合 | 相対 L2 差 |
+| [元の Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) との比較 | 値が違う割合 | [相対 L2 差](glossary.ja.md#error) |
 |---|---:|---:|
 | Attention 後の短いフィルタ | 99.99% | 0.0091% |
-| Attention sink | 83.90% | 1.6202% |
+| [Attention sink](glossary.ja.md#sink) | 83.90% | 1.6202% |
 | KV 用フィルタの生成行列 | 90.00% | 1.4347% |
 | ルータのバイアス | 0% | 0% |
 
@@ -29,4 +29,4 @@ Attention sink の保存精度は双方とも BF16。一方、短いフィルタ
 
 ---
 
-[目次](../README.ja.md)　·　[過去の情報をどう残すか →](cache.ja.md)
+[目次](../README.ja.md) · [長い会話をどう記憶するか →](cache.ja.md)

@@ -1,10 +1,10 @@
 [**日本語版**](compare.ja.md)　·　[Contents](../README.md)　·　01
 
-# What four bits can buy
+# How does this differ from INT4?
 
 **Terms**　[Weight](glossary.md#weight) · [Quantization](glossary.md#quant) · [Scalar](glossary.md#scalar) · [Vector](glossary.md#vector) · [INT4 and NF4](glossary.md#formats) · [Scale](glossary.md#scale) · [Trellis](glossary.md#trellis)
 
-INT4 spends **16 bits on four weights**. At its lowest rate Neutrino-2 spends **four new bits for all four**. The difference is what each code chooses.
+[INT4](glossary.md#formats) spends **16 bits on [four weights](glossary.md#weight)**. At its lowest rate Neutrino-2 spends **four new bits for all four**. The difference is what each code chooses.
 
 ## Rounding one number at a time
 
@@ -53,4 +53,4 @@ Only Neutrino-2 is measured. All other rows are estimates with the stated scales
 
 ---
 
-[Contents](../README.md)　·　[Where the savings come from →](size.md)
+[Contents](../README.md) · [What does 10.87× mean? →](size.md)

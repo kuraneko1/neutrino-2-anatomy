@@ -1,37 +1,42 @@
 [**日本語版**](cache.ja.md)　·　[Contents](../README.md)　·　05
 
-# What the cache keeps
+# How does long context fit?
 
-**Terms**　[KV cache](glossary.md#kv) · [Attention](glossary.md#attention) · [Channel and block](glossary.md#channel) · [σ](glossary.md#sigma) · [RMS](glossary.md#norm) · [Relative L2](glossary.md#error)
+**Terms**　[KV cache](glossary.md#kv) · [Attention](glossary.md#attention) · [Channel and block](glossary.md#channel) · [Standard deviation](glossary.md#sigma) · [RMS](glossary.md#norm) · [Relative L2](glossary.md#error)
 
-**The 4.80 GB file is only the starting point.** As the conversation grows, the model keeps a key to find each past token and a value to retrieve its information. This memory grows separately from the weights.
+The **4.80 GB** file holds weights. A conversation needs extra memory. The [KV cache](glossary.md#kv) stores a key for finding each past token and a value for recalling its information.
 
-The [advertised window](https://huggingface.co/FermionResearch/Neutrino-2) is **131,072 tokens**, shared between input and generation. The default is 32,768. Inkling’s original 1,048,576-token setting is unverified here.
+## How much memory?
 
-## Which tokens stay precise?
+| Input plus generated tokens | Apple Compact | Apple Balanced | NVIDIA BF16 |
+|---:|---:|---:|---:|
+| 32,768 · default | 0.274 GB | 0.318 GB | 1.242 GB |
+| 131,072 · advertised limit | 0.853 GB | 1.010 GB | 4.463 GB |
 
-On Apple silicon, the runtime keeps an unfinished block in FP16. Global attention also keeps the first four tokens in FP16. Older completed blocks use the following rates. K3/V2 means three bits per key coordinate and two per value coordinate.
+These are calculated cache allocations for runtime 0.3.19. The [Apple presets](https://huggingface.co/FermionResearch/Neutrino-2) compress completed blocks. The NVIDIA path uses [BF16](glossary.md#float). We did not test Neutrino-2 at Inkling’s original 1,048,576-token window.
 
-| Attention | Visits | Tokens per block | Compact | Balanced |
+## Where do the bits go?
+
+| Attention | Visits | Block length | Compact | Balanced |
 |---|---:|---:|---:|---:|
-| Recent 1,024 tokens | 40 | 64 | K2/V2 | K3/V2 |
-| Full history | 7 | 128 | K3/V2 | K4/V2 |
-| Last layer | 1 | 128 | K3/V2 | K4/V3 |
+| Latest 1,024 tokens | 40 | 64 | K2/V2 | K3/V2 |
+| Full history except final layer | 7 | 128 | K3/V2 | K4/V2 |
+| Final layer | 1 | 128 | K3/V2 | K4/V3 |
 
-The buffer calculation gives **0.85 GB** in Compact and **1.01 GB** in Balanced at 131,072 tokens. The inspected NVIDIA runtime uses BF16, about **4.46 GB** by its allocation formula. These numbers cover KV alone.
+K3/V2 means three bits per key coordinate and two per value coordinate. A key error can shift **where the model looks**. A value error changes **what it reads**. Why Balanced uses an extra value bit in the last layer is unknown.
 
-## Why subtract the mean?
+For local K2/V2, block statistics and token scales bring the cost to **2.625 bits per value**. A simple two-bit grid with two 16-bit parameters per 128 values costs **2.25**. What does the extra space buy?
 
-Imagine three readings of 8.1, 8.2 and 8.3. Store 8.2 once. The remaining differences are −0.1, 0 and +0.1. The small changes now get the full range of the quantizer. Fermion also adjusts each channel’s spread and corrects the length of each vector after rounding.
+## What the correction does
 
-![Layer zero attention error across three samples](../figures/attention.png)
+For 8.1, 8.2 and 8.3, store 8.2 once and encode −0.1, 0 and +0.1. The kernel also adjusts the spread of each [channel](glossary.md#channel) and restores each token’s vector length after rounding.
 
-Circles show three inputs. Diamonds show pooled output error versus BF16. Lower is better. Purple marks the default. All runs use rotation and token RMS. The final row removes norm matching from the default.
+![Relative attention output error against BF16](../figures/attention.png)
 
-**The surprise** was that skipping norm matching made K and V individually closer to their originals but raised attention error from **5.07% to 7.03%**. The target you measure matters.
+Bars show [relative output error](glossary.md#error) against BF16. Lower is better. Purple marks the default σ setting. Using √σ instead gave the lowest error in all three slices. Removing length correction increased output error from **5.07% to 7.03%** even as K and V individually became more accurate.
 
-We simulated the Metal math on CPU using layer 0 of the server model. Three 1,024-token samples cannot establish long-context answer quality. [Equations and prior work](kv.md) · [Raw values](../data/kv.json)
+We simulated both K and V together on CPU using layer 0 and three consecutive slices of one document. This tests the corrections within Fermion-KV. It does not measure long-context answer quality or accuracy against a uniform grid. [Experiment details](kv.md#probe) · [Data](../data/kv.json)
 
 ---
 
-[Contents](../README.md)
+[Contents](../README.md) · [Weight format reference →](weights.md)

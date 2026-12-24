@@ -1,6 +1,6 @@
 [**日本語版**](training.ja.md)　·　[Contents](../README.md)　·　04
 
-# Did they train it again?
+# Was there extra training?
 
 **Terms**　[FP32 and BF16](glossary.md#precision) · [Attention sink](glossary.md#sink) · [Filter](glossary.md#conv) · [Router](glossary.md#router) · [Relative L2](glossary.md#error) · [Low-rank correction](glossary.md#rank) · [QAT and distillation](glossary.md#training)
 
@@ -13,11 +13,11 @@ We compared 38.8 million values across all 24 layers. That covers only **0.15% o
 | Compared with [Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) | Values changed | Relative L2 |
 |---|---:|---:|
 | Short filter after attention | 99.99% | 0.0091% |
-| Attention sink | 83.90% | 1.6202% |
+| [Attention sink](glossary.md#sink) | 83.90% | 1.6202% |
 | KV filter generator | 90.00% | 1.4347% |
 | Router bias | 0% | 0% |
 
-Almost every post-attention filter value changed. The sink changed in fewer places but had **178 times the relative L2 difference** of that filter.
+Almost every post-attention filter value changed. The sink changed in fewer places but had **178 times the [relative L2 difference](glossary.md#error)** of that filter.
 
 ## Could it just be rounding?
 
@@ -29,4 +29,4 @@ A different starting checkpoint, numerical rescaling or [recovery training](glos
 
 ---
 
-[Contents](../README.md)　·　[What the cache keeps →](cache.md)
+[Contents](../README.md) · [How does long context fit? →](cache.md)

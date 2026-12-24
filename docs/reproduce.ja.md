@@ -20,7 +20,7 @@ python3 tools/kv/whiten.py
 
 ## 2. 容量と丸めの例
 
-Python 標準ライブラリで GGUF のファイル情報と Inkling の先頭 148,416 バイトを取得する。両方の diff が無出力なら一致。[容量と丸めの例](../data/baselines.json) · [元モデルの集計](../data/inkling.json)
+Python 標準ライブラリで [GGUF](glossary.ja.md#gguf) のファイル情報と Inkling の先頭 148,416 バイトを取得する。両方の diff が無出力なら一致。[容量と丸めの例](../data/baselines.json) · [元モデルの集計](../data/inkling.json)
 
 ```bash
 python3 tools/baselines.py > scratch/baselines.json
@@ -118,7 +118,7 @@ cuobjdump -sass -arch sm_80 "$N2_NATIVE/_gpu/native/libneutrino2_gpu.so" > scrat
 <details>
 <summary>入力ファイルのハッシュ</summary>
 
-| Input | SHA-256 |
+| 入力 | SHA-256 |
 |---|---|
 | neutrino-2-server.weights | `6829da9862772172c0b299a882e1529d4fbdf615f32700a428912c63bdeac7be` |
 | tokenizer.json | `7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6` |
@@ -133,4 +133,4 @@ cuobjdump -sass -arch sm_80 "$N2_NATIVE/_gpu/native/libneutrino2_gpu.so" > scrat
 
 ---
 
-[目次](../README.ja.md)　·　[用語集](glossary.ja.md)
+[目次](../README.ja.md) · [用語集 →](glossary.ja.md)

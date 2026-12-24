@@ -20,7 +20,7 @@ Optional · `python3 tools/kv/centroids.py`
 
 ## 2. File sizes and rounding
 
-Standard Python downloads GGUF metadata and only the first 148,416 bytes of the Inkling checkpoint. Both comparisons should be silent. [Sizes and examples](../data/baselines.json) · [Inkling counts](../data/inkling.json)
+Standard Python downloads [GGUF](glossary.md#gguf) metadata and only the first 148,416 bytes of the Inkling checkpoint. Both comparisons should be silent. [Sizes and examples](../data/baselines.json) · [Inkling counts](../data/inkling.json)
 
 ```bash
 python3 tools/baselines.py > scratch/baselines.json
@@ -133,4 +133,4 @@ cuobjdump -sass -arch sm_80 "$N2_NATIVE/_gpu/native/libneutrino2_gpu.so" > scrat
 
 ---
 
-[Contents](../README.md)　·　[Glossary](glossary.md)
+[Contents](../README.md) · [Glossary →](glossary.md)

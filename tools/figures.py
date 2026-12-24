@@ -110,7 +110,7 @@ def window():
         y = 71 + row * 83
         label(ax, 34, y, f"t{row}", 15, INK, mono=True)
         for j in range(start, 16 + start):
-            color = ACCENT if j >= 16 else WASH if j >= 4 else RULE
+            color = ACCENT if j >= 16 else WASH if j >= 4 else "#b6b5c5"
             x = 89 + 43 * j
             box(ax, x, y - 23, 39, 46, color)
             label(
@@ -125,13 +125,15 @@ def window():
             )
     for i in [4, 16]:
         ax.plot([87 + 43 * i] * 2, [36, 185], color=MID, lw=1, ls=(0, (3, 3)))
-    label(ax, 517, 205, "12 bit", 14, DIM, "center", mono=True)
-    label(ax, 861, 205, "+4 bit", 14, ACCENT, "center", True, True)
+    label(ax, 517, 205, "12 bits", 14, DIM, "center", mono=True)
+    label(ax, 861, 205, "+4 bits", 14, ACCENT, "center", True, True)
     save("window")
 
 
 def rates():
-    ax = canvas(315)
+    ax = canvas(335)
+    label(ax, 18, 31, "bit/w", 11, DIM, mono=True)
+    label(ax, 499, 313, "Layer", 12, DIM, "center")
     values = [
         sum(
             int(k) * n * (2 if side == "gu" else 1)
@@ -171,54 +173,36 @@ def rates():
 
 
 def attention():
-    for ja in [True, False]:
-        ax = canvas(272)
-        labels = (
-            ["列補正なし", "平均を引く", "平均と σ", "平均と √σ", "ノルム補正なし"]
-            if ja
-            else [
-                "No centering",
-                "Center",
-                "Center + σ",
-                "Center + √σ",
-                "No norm match",
-            ]
-        )
-        for i, (key, text) in enumerate(
-            zip(["rotate", "center", "standard", "sqrt", "no_match"], labels)
-        ):
-            y = 39 + 48 * i
-            v = kv[key]["attention"] * 100
+    rows = [
+        ("rotate", "No mean or scale", "平均・倍率なし"),
+        ("center", "Mean only", "平均のみ"),
+        ("standard", "Mean and σ", "平均と σ"),
+        ("sqrt", "Mean and √σ", "平均と √σ"),
+        ("no_match", "No norm match", "ノルム補正なし"),
+    ]
+    for ja in (False, True):
+        ax = canvas(318)
+        for t in range(0, 11, 2):
+            x = 246 + 56 * t
+            ax.plot([x, x], [38, 282], color=RULE, lw=1, zorder=0)
+            label(ax, x, 298, f"{t}%", 11, DIM, "center", mono=True)
+        label(ax, 246, 20, "Relative L2   ·   BF16", 11, DIM, mono=True)
+        for i, (key, en, jp) in enumerate(rows):
+            v = 100 * kv[key]["attention"]
+            y = 61 + i * 49
             col = ACCENT if key == "standard" else DIM
             ax.text(
-                31,
+                29,
                 y,
-                text,
-                fontsize=14,
+                jp if ja else en,
                 va="center",
-                color=col,
-                weight="bold" if key == "standard" else "normal",
+                fontsize=14,
                 fontfamily="Noto Sans CJK JP" if ja else "DejaVu Sans",
+                weight="bold" if key == "standard" else "normal",
+                color=col,
             )
-            for t in [0, 2, 4, 6, 8, 10]:
-                ax.plot(
-                    [241 + 60 * t] * 2, [y - 20, y + 20], color=RULE, lw=1, zorder=1
-                )
-            xs = 60 * np.array(kv[key]["segments"]) * 100 + 241
-            ax.plot([min(xs), max(xs)], [y, y], lw=3, c=col, zorder=2)
-            ax.scatter(
-                xs,
-                [y] * 3,
-                s=48,
-                facecolors=BG,
-                edgecolors=col,
-                zorder=3,
-                linewidths=1.6,
-            )
-            ax.scatter(241 + 60 * v, y, s=95, c=col, zorder=4, marker="D")
-            label(ax, 960, y, f"{v:.2f}%", 14, col, "right", True, True)
-        for t in [0, 2, 4, 6, 8, 10]:
-            label(ax, 241 + 60 * t, 251, f"{t}%", 11, DIM, "center", mono=True)
+            box(ax, 246, y - 9, v * 56, 18, col)
+            label(ax, 951, y, f"{v:.2f}%", 14, col, "right", True, True)
         save("attention-ja" if ja else "attention")
 
 

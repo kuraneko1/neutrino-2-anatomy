@@ -4,11 +4,13 @@
 
 **約 260 億個の重みがなぜ 4.80 GB に収まるのか。**
 
-元の Inkling-2-Mini の 24 層はすべて残っている。削減の大半は [Expert](docs/glossary.ja.md#expert) と呼ばれる部分に集中する。最も小さく保存したところでは、前の 12 ビットを使い回し、**新たに 4 ビット読むだけで重み 4 個**を取り出す。
+[元の Inkling-2-Mini](data/inkling.json) は **19.53 GB**、[Neutrino-2 サーバー版](https://huggingface.co/FermionResearch/Neutrino-2) は **4.80 GB**。配布容量の比は **4.07 倍**。公称 **10.87 倍** は[同じテキスト用の重みを 16 ビットで保存した場合](docs/size.ja.md)との比較だ。
+
+元の 24 層はすべて残っている。容量削減の主役は [Expert](docs/glossary.ja.md#expert)。重みを 4 個ずつまとめ、隣の組と一部のビットを共有する。
 
 ![Inkling-2-Mini 系の重みファイルの容量](figures/release.png)
 
-[GGUF 版のテキスト用ファイル](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/0bdc580634ceac4c4d921f452777bf44228de9af)と [Neutrino-2 サーバー版](https://huggingface.co/FermionResearch/Neutrino-2)のダウンロード容量。形式や収録範囲は異なる。[図の用語](docs/glossary.ja.md#gguf)
+[図の GGUF 版](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/0bdc580634ceac4c4d921f452777bf44228de9af)は画像用の重みが別配布。元の 19.53 GB には含まれる。[図の用語](docs/glossary.ja.md#gguf) · [16 ビット版の容量が違う理由](docs/weights.ja.md#scope)
 
 ## 疑問から読む
 

@@ -1,14 +1,16 @@
 [**日本語版を読む →**](README.ja.md)　·　[Glossary](docs/glossary.md)　·　[Run the checks](docs/reproduce.md)
 
-# Inside Neutrino-2
+# Neutrino-2 anatomy
 
 **How does a model with 26 billion weights fit in 4.80 GB?**
 
-Fermion kept all 24 text layers of Inkling-2-Mini. Most of the savings come from a group of networks called [experts](docs/glossary.md#expert). At the lowest rate the decoder reads **four new bits for four weights**. It reuses twelve bits from the previous step.
+The [original Inkling-2-Mini file](data/inkling.json) is **19.53 GB**. [Fermion’s server file](https://huggingface.co/FermionResearch/Neutrino-2) is **4.80 GB**. That gives **4.07×**. The advertised **10.87×** starts from [the same text weights at 16 bits](docs/size.md).
+
+All 24 text layers remain. Most savings come from [experts](docs/glossary.md#expert) that reuse bits between groups of four weights.
 
 ![Inkling-2-Mini weight files in decimal GB](figures/release.png)
 
-[GGUF text files](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/0bdc580634ceac4c4d921f452777bf44228de9af) and the [Neutrino-2 server file](https://huggingface.co/FermionResearch/Neutrino-2) use different formats. The bars compare download sizes. [What each label means](docs/glossary.md#gguf)
+[GGUF downloads](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/0bdc580634ceac4c4d921f452777bf44228de9af) exclude vision. The original 19.53 GB file includes it. [Format labels](docs/glossary.md#gguf) · [Why the 16-bit sizes differ](docs/weights.md#scope)
 
 ## Read by question
 
