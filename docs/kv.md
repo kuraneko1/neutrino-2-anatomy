@@ -1,10 +1,37 @@
-[**日本語版 →**](kv.ja.md) · [Main report](../README.md) · [Reproduction guide](reproduce.md)
+[**日本語版**](kv.ja.md)　·　[Contents](../README.md)　·　B
 
-# Fermion-KV at the kernel boundary
+# Inside Fermion-KV
 
-The Apple implementation in `fermion-research 0.3.19` processes completed blocks of previous tokens. The host controls **when** a block is sealed and the bit width of each pass. The Metal kernel computes **how** that block is represented. All offsets below refer to the binaries in the [input inventory](reproduce.md). AIR instruction numbers follow llvmlite with LLVM 22 and can change with the disassembler.
+**Terms**　[Kernel](glossary.md#kernel) · [Channel and block](glossary.md#channel) · [Whitening](glossary.md#whiten) · [Standard deviation](glossary.md#sigma) · [RMS](glossary.md#norm) · [Hadamard](glossary.md#rotation) · [Softmax](glossary.md#softmax) · [QJL](glossary.md#qjl) · [Lloyd–Max](glossary.md#lloyd) · [L2](glossary.md#error)
 
-## Host configuration and memory
+Start with the [cache chapter](cache.md). These equations reconstruct the Metal path in version 0.3.19. Instruction numbers refer to LLVM 22.
+
+## How other KV codecs differ
+
+| Method | What changes in Fermion-KV |
+|---|---|
+| [SealKV](https://arxiv.org/html/2612.02036v1) | Both store block means separately. Fermion also scales each column before rotation and rounds coordinates individually. SealKV uses a trellis. |
+| [KVarN](https://arxiv.org/html/2606.03458v1) | KVarN iterates normalization after rotation. Fermion normalizes columns then rows once before rotation. |
+| [NSNQuant](https://arxiv.org/html/2505.18231v1) | NSNQuant scales rows twice around a mean subtraction. Fermion starts with column means and spreads. |
+| [TurboQuant](https://arxiv.org/html/2504.19874v1) | Both rotate and use uneven levels. Fermion’s normal modes correct length with QJL off. |
+| [OSCAR](https://arxiv.org/html/2605.17757v1) | OSCAR calibrates a rotation offline. Fermion estimates scales from each live block. |
+
+## Layer 0
+
+The [CPU probe](../tools/kv/probe.py) splits the first 3,072 model-card tokens into three independent inputs. Each has 15 compressed blocks of 64 tokens followed by a 64-token BF16 tail. We score positions 960–1022 before that tail fills. All runs use K2/V2, row RMS and signed rotation.
+
+| Adjustment | Key error | Value error | Attention output error |
+|---|---:|---:|---:|
+| No channel adjustment | 34.26% | 30.57% | 8.90% |
+| Subtract mean | 29.64% | 19.53% | 5.45% |
+| Mean and σ, default | 29.90% | 20.35% | 5.07% |
+| Mean and √σ | 28.24% | 16.79% | **4.44%** |
+| Default without norm matching | 29.52% | 20.10% | 7.03% |
+
+The relative L2 error pools the [three segments](../data/kv.json). K/V errors are measured before casting back to BF16. The CPU reference includes relative position bias. Output is measured before the final projection. These are within-codec controls, not cross-paper accuracy scores.
+
+<details>
+<summary>Buffer layout and host settings</summary>
 
 The arm64 code at `0x3514–0x3560` reads `FV51_KV_ALPHA`. An unset variable selects ordinary standard deviation. The strings `0.5` and `sqrt` select its square root. The call site at `0x2a13c–0x2a170` passes the flag and per-pass fields to `KvSealCfg`. Initializers at `0xbb44–0xc1f8` select rates. The constant at `0x68688` sets `use_qjl=0` and `norm_match=1` for ordinary modes. The separate internal `k2qjl` path is outside the simulation.
 
@@ -16,7 +43,9 @@ Each block stores four 128-element FP16 vectors per head, the means and scales f
 
 The 256 denotes capacity of the FP16 tail buffer. Its occupancy varies. For sliding attention, P = 0, B = 64 and N = 18 in a ring. For global attention, P = 4, B = 128 and N = ceil(context / 128). The 131,072-token configuration has 40 sliding, seven ordinary global and one final global pass. Summing their individual widths gives **853,180,416** bytes in Compact and **1,010,073,600** in Balanced. These are KV allocations only. The [model card](https://huggingface.co/FermionResearch/Neutrino-2) reports rounded values of 0.85 and 1.01 GB.
 
-## Writing a block
+</details>
+
+## Encoding
 
 Consider K or V separately for one pass, head and block. The matrix X has B rows and 128 columns. The following operations use per-coordinate multiplication and division. Let h round to FP16 and define RMS with a small stabilizer. The [NumPy implementation](../tools/kv/whiten.py) accumulates in higher precision than the shader.
 
@@ -63,18 +92,6 @@ $$
 
 The kernel merges block contributions through online softmax. It avoids expanding the entire history. The cost is a query transform and an inverse value transform per block because the scale vectors vary by block.
 
-## Which parts have precedents?
+---
 
-| Work | Shared idea | Relevant difference |
-|---|---|---|
-| [SealKV §§3.2–3.3](https://arxiv.org/html/2612.02036v1) | Sealed blocks, key mean as a logit offset, value mean weighted by attention mass | SealKV centers in the rotated basis, uses row standard deviation and CPTC trellises. In Fermion, channel-dependent scaling precedes rotation. Centering alone would commute with a fixed linear rotation. |
-| [KVarN §3.3](https://arxiv.org/html/2606.03458v1) | Scales on both token and channel axes | KVarN iterates variance normalization after rotation. Here column standardization and row RMS run once each before rotation. |
-| [NSNQuant](https://arxiv.org/html/2505.18231v1) | Centering, normalization and Hadamard mixing | NSNQuant normalizes rows, subtracts column means, then normalizes rows again. Here the first stage divides by a power of column standard deviation. |
-| [TurboQuant](https://arxiv.org/html/2504.19874v1) | Rotation and nonuniform scalar coding | The normal Metal modes use norm matching with QJL off. A separate residual path exists. |
-| [OSCAR](https://arxiv.org/html/2605.17757v1) | Reducing the attention error from low-bit KV | OSCAR selects rotations and clipping offline using attention-aware statistics. This seal kernel estimates K and V statistics from the live block without fitting query covariance. |
-
-## What the layer-0 experiment tests
-
-[The probe](../tools/kv/probe.py) holds server weights, queries and source KV fixed. It changes only the simulated compression of the first 15 blocks. Each run retains RMS, signed rotation and the same two-bit reconstruction levels. We score the CPU attention output before the output projection, including relative position bias. K/V reconstruction error uses floating-point reconstructions. The CPU attention function receives BF16 inputs. We pool the three segments before taking relative L2. [Segment measurements](../data/kv.json) · [Results table](../README.md#5-the-separate-kv-codec)
-
-Centering accounted for most of the observed reduction from 8.90% to 5.07%. Dividing by σ gives small-amplitude coordinates equal standing in standardized space. Multiplying by σ again on read can magnify an error in a large-amplitude coordinate. Square-root scaling is an intermediate choice, and won on all three segments. The result is specific to this input and layer. It does not rank other papers’ implementations or measure generated-answer quality.
+[Contents](../README.md)　·　[Glossary](glossary.md)

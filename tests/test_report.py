@@ -1,0 +1,67 @@
+"""Offline regression tests for both editions and the reference sizes."""
+
+import json
+import re
+import unittest
+from pathlib import Path
+
+from tools.baselines import fixed_shapes
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def data(key):
+    return json.loads((ROOT / "data" / f"{key}.json").read_text())
+
+
+class ReportTests(unittest.TestCase):
+    def test_source_shapes(self):
+        src = data("inkling")
+        a = data("analysis")
+        self.assertEqual(src["embedding_shape"], src["head_shape"])
+        rows, width = src["embedding_shape"]
+        padding = (rows - a["vocab"]["embed"]["NV"]) * width * 2
+        self.assertEqual(
+            src["total_elements"] - src["vision_elements"] - padding, a["total_params"]
+        )
+        self.assertEqual(
+            round(src["main_file_bytes"] / sum(a["bytes"].values()), 2), 4.07
+        )
+        self.assertEqual(round(src["text_elements_with_padding"] * 2 / 1e9, 2), 52.14)
+
+    def test_size_estimates(self):
+        self.assertEqual(
+            fixed_shapes(data("analysis")), data("baselines")["expert_bytes"]
+        )
+        self.assertEqual(round(fixed_shapes(data("analysis"))["2"] / 1e9, 2), 6.50)
+
+    def test_links(self):
+        pages = [*ROOT.glob("README*.md"), *(ROOT / "docs").glob("*.md")]
+        for p in pages:
+            text = p.read_text()
+            for url in re.findall(r"\]\(([^)]+)\)", text):
+                if url.startswith("https://"):
+                    continue
+                file, _, anchor = url.partition("#")
+                path = (p.parent / file).resolve()
+                with self.subTest(page=p.name, link=url):
+                    self.assertTrue(path.exists(), url)
+                    if anchor:
+                        self.assertIn(f'name="{anchor}"', path.read_text())
+            for title in re.findall(r"^#+ (.*)$", text, re.MULTILINE):
+                self.assertNotRegex(title, r"[,、，]")
+            if p.parent.name == "docs" and "glossary" not in p.name:
+                self.assertIn("(glossary", text.split("\n\n")[2])
+
+    def test_language_pairs(self):
+        for p in (ROOT / "docs").glob("*.md"):
+            if ".ja." in p.name:
+                continue
+            ja = p.with_suffix(".ja.md")
+            self.assertIn(f"]({ja.name})", p.read_text().splitlines()[0])
+            self.assertIn(f"]({p.name})", ja.read_text().splitlines()[0])
+            anchors = lambda f: re.findall('name="([^"]+)"', f.read_text())
+            self.assertEqual(anchors(p), anchors(ja))
+        self.assertIn(
+            "](README.ja.md)", (ROOT / "README.md").read_text().splitlines()[0]
+        )

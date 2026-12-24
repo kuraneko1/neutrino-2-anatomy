@@ -1,0 +1,35 @@
+[**日本語版**](size.ja.md)　·　[Contents](../README.md)　·　02
+
+# Where the savings come from
+
+**Terms**　[Expert](glossary.md#expert) · [Layer](glossary.md#loop) · [Token and context](glossary.md#token) · [KV cache](glossary.md#kv) · [BF16 / FP16](glossary.md#float) · [bpw](glossary.md#bpw)
+
+**The 24 layers are still there.** The model keeps all 128 experts per layer and selects eight for each token. Selecting fewer experts saves work at inference time. The checkpoint must still store all of them.
+
+```text
+0–5         6–17        18–23
+6 × 1   +   12 × 3   +   6 × 1   =   48
+```
+
+The middle 12 layers share weights across three passes. Each pass keeps its own [KV history](cache.md). [Inkling-2-Mini already does this](https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c/config.json). This explains how 24 layers perform 48 visits.
+
+## Why the experts matter
+
+Experts make up **93.84% of the stored model’s logical weights**. Their 16-bit equivalent is 48.92 GB. The expert arrays occupy 4.12 GB. That single change accounts for **94.65% of total savings**.
+
+![Expert bits per weight by layer](../figures/rates.png)
+
+The plot shows code bits per weight across layers 0–23. The shaded layers run three times. They average **1.444** bits, compared with **1.232** elsewhere. The allocation rule is unknown.
+
+## Which size is the starting point?
+
+| Reference | Size | Ratio to Neutrino-2 |
+|---|---:|---:|
+| Same text shapes at 16 bits | 52.13 GB | 10.87× |
+| [Original main file](../data/inkling.json) | 19.53 GB | 4.07× |
+
+The public file already stores most experts in four bits. It also contains vision weights and extra vocabulary rows. Removing those two items reconciles **26.389B** original elements with **26.066B** text elements. [Check the counts](weights.md#scope)
+
+---
+
+[Contents](../README.md)　·　[How the decoder reuses bits →](trellis.md)

@@ -1,13 +1,38 @@
-[**English →**](kv.md) · [本編](../README.ja.md) · [再現手順](reproduce.ja.md)
+[**English**](kv.md)　·　[目次](../README.ja.md)　·　B
 
-# Fermion-KV のブロック標準化
+# Fermion-KV の計算式
 
-対象は fermion-research 0.3.19 に同梱された Apple Silicon 用コード。Linux の CUDA 推論は BF16 KV を使用する。以下は Metal の静的解析と NumPy での数値検証であり、Mac 実機での推論結果ではない。
+**用語**　[カーネルと AIR](glossary.ja.md#kernel) · [チャネルとブロック](glossary.ja.md#channel) · [白色化](glossary.ja.md#whiten) · [標準偏差 σ](glossary.ja.md#sigma) · [RMS](glossary.ja.md#norm) · [Hadamard](glossary.ja.md#rotation) · [ソフトマックス](glossary.ja.md#softmax) · [QJL](glossary.ja.md#qjl) · [Lloyd–Max 法](glossary.ja.md#lloyd) · [L2](glossary.ja.md#error)
 
-## 読み取りの根拠
+概要は [KV の章](cache.ja.md)を参照。ここでは 0.3.19 の Metal 計算をたどる。命令番号は LLVM 22 での表示に基づく。
 
-- `fermion_n2.metallib` SHA-256 `93a3d48fd3a5e5af53f476c6b209f8107dac8de44eb4735339b12d38187457e4`
-- `libfermion_n2.dylib` SHA-256 `e5c48e9027f786d51c19fb844263a4bceab93dd27f08a98578914a9c244bd091`
+## 他の KV 圧縮との違い
+
+| 方式 | Fermion-KV との違い |
+|---|---|
+| [SealKV](https://arxiv.org/html/2612.02036v1) | ブロック平均を別に保存する点は共通。SealKV はトレリスを使う。Fermion は回転前に列ごとの幅もそろえ、各値を個別に丸める。 |
+| [KVarN](https://arxiv.org/html/2606.03458v1) | KVarN は回転後に正規化を反復。Fermion は回転前に列と行を 1 回ずつ処理する。 |
+| [NSNQuant](https://arxiv.org/html/2505.18231v1) | NSNQuant は平均減算の前後で行を正規化。Fermion は列の平均と散らばりから始める。 |
+| [TurboQuant](https://arxiv.org/html/2504.19874v1) | 回転と不均一な丸めは共通。Fermion の通常設定は QJL を使わず長さを補正する。 |
+| [OSCAR](https://arxiv.org/html/2605.17757v1) | OSCAR は回転を事前調整する。Fermion は推論中の各ブロックから倍率を求める。 |
+
+## 第 0 層の実験
+
+[CPU 実験](../tools/kv/probe.py)ではモデルカードの先頭 3,072 トークンを独立した 3 区間に分割。各区間で 64 トークン × 15 ブロックを圧縮し、末尾 64 は BF16 で保持した。末尾が埋まる直前までの位置 960〜1022 を評価した。全条件で K2/V2、行 RMS、符号付き回転を使った。
+
+| 条件 | K の相対 L2 差 | V の相対 L2 差 | Attention 出力の相対 L2 差 |
+|---|---:|---:|---:|
+| 平均・列スケールなし | 34.26% | 30.57% | 8.90% |
+| 平均のみ | 29.64% | 19.53% | 5.45% |
+| 平均と √σ | 28.24% | 16.79% | 4.44% |
+| 平均と σ（既定） | 29.90% | 20.35% | 5.07% |
+| 既定からノルム補正だけ除外 | 29.52% | 20.10% | 7.03% |
+
+[3 区間](../data/kv.json)を連結して相対 L2 差を計算。K/V 自体は BF16 へ戻す前に比較した。Attention は相対位置バイアスを含め、出力投影の前で測った。すべて同じ実装内の条件比較である。
+
+<details>
+<summary>バッファと設定の根拠</summary>
+
 - `python3 tools/kv/metal.py /path/to/fermion_n2.metallib fv51_kv_seal_blk` はローカルの Metal ライブラリを読み、指定したカーネルの Apple AIR を llvmlite でテキストに展開する。比較対象は `fv51_attn_splitk_k3v2` と `fv51_attn_splitk_k4v2`。以下の SSA 番号は LLVM 22 での表示に依存する。
 - arm64 ホストの初期化 0x3514–0x3560 が FV51_KV_ALPHA を解釈する。未設定なら use_sqrt_whiten=0、文字列 0.5 または sqrt で 1。0x2a13c–0x2a170 で PassCache とこのフラグを KvSealCfg に移す。0xbb44–0xc1f8 が Attention 種別とモードごとの初期値を決める。定数 0x68688 は use_qjl=0, norm_match=1。隠しモード k2qjl は別設定。
 - 0xbb50 付近では局所層と大域層で分岐する。局所は先頭保持 0、ブロック長 64、圧縮ブロック用リング 18 個。大域は先頭 4、ブロック長 128。どちらも FP16 の直近バッファの容量は 256。常に直近 256 トークンを高精度で参照するという意味ではない。
@@ -18,6 +43,8 @@
 ```text
 (256 + P) × 4,096 + N × [8,192 + B × (32 + 128 × (key_bits + value_bits))]
 ```
+
+</details>
 
 ## 書き込み
 
@@ -48,28 +75,6 @@ $$
 
 V 側の %1020–%1055 付近ではブロックの重み和 m = Σp と、圧縮座標での和 u = Σ(p a'V cV) を取る。ブロック出力 m μV + sV ⊙ Rᵀu をオンライン softmax の部分和に合流させる。ここで p は同一基準での重み。K/V を履歴全体にわたって復元する必要がない。ブロックごとに s が違うため、Query の変換と V の逆変換はブロックごとに必要になる。
 
-## 既存研究との比較
+---
 
-- [SealKV §3.2–3.3](https://arxiv.org/html/2612.02036v1) は完了ブロックの平均を別保存し、K の平均によるスコア補正と V の平均の加算を融合する。標準方式は回転後の平均減算、行の標準偏差、CPTC トレリス。固定回転なら平均減算の前後だけでは差は生じない。Fermion は回転前の列別スケールで、ブロックごとに変換が異なる。
-- [KVarN §3.3](https://arxiv.org/html/2606.03458v1) は回転後にトークン軸・チャネル軸の分散を反復的にそろえる。Fermion は元の座標の列標準化と行 RMS 正規化を順に 1 回ずつ行う。
-- [NSNQuant](https://arxiv.org/html/2505.18231v1) は行の正規化、列平均減算、再び行の正規化と Hadamard を使う。Fermion の初段にある列の標準偏差による除算と区別できる。
-- [TurboQuant](https://arxiv.org/html/2504.19874v1) の回転と非均一スカラー量子化に共通点がある。通常の Compact / Balanced では QJL の残差符号は無効。
-- [OSCAR](https://arxiv.org/html/2605.17757v1) は Attention を考慮してオフラインで回転やクリッピングを選ぶ。Fermion の対象経路では現在のブロックで K/V 各自の統計を取り、Q の共分散は推定しない。個々の工夫の発明者や世界初であるかは判定していない。
-
-## 第 0 層での小規模な比較
-
-`python3 -B tools/kv/whiten.py` は低ビット丸めを切った往復と、2/3/4 bit の圧縮座標計算を明示的な復号と比較する。許容絶対誤差 10⁻¹⁰ の数値テスト。実機のビット一致試験ではない。`python3 -B tools/kv/centroids.py` は SciPy で球面分布と標準正規分布の理論再構成値との距離を調べる。
-
-`python3 tools/kv/probe.py` はサーバー版 Neutrino-2 の実際の第 0 層で Q/K/V を取得する。CPU の付属ローダーと Attention 関数を利用する。入力はモデル配布 README.md（SHA-256 7d93704fec8e99d0088398d9140e0ac7926fce7aeab721004b6dd1e7f10681e2）の先頭 3,072 トークンを独立した 1,024 トークンの 3 区間に分けたもの。重みと元の KV は固定。各区間の先頭 960 トークンを 64 トークン × 15 ブロックの K2/V2 として模擬し、最後の 64 は元のまま。第 16 ブロックが未完成の 63 クエリ（位置 960〜1022）だけを評価した。各区間の結果は [実験結果](../data/kv.json) に記録。
-
-| 条件 | K の相対 L2 差 | V の相対 L2 差 | Attention 出力の相対 L2 差 |
-|---|---:|---:|---:|
-| 平均・列スケールなし | 34.26% | 30.57% | 8.90% |
-| 平均のみ | 29.64% | 19.53% | 5.45% |
-| 平均と √σ | 28.24% | 16.79% | 4.44% |
-| 平均と σ（既定） | 29.90% | 20.35% | 5.07% |
-| 既定からノルム補正だけ除外 | 29.52% | 20.10% | 7.03% |
-
-各行で行 RMS、符号付き Hadamard 回転、同じ非均一 2 bit 表を使用。最後の行以外はノルム補正あり。基準は同じ重みでの非圧縮 BF16 KV。Attention は相対位置バイアス等を含む CPU 関数を再利用し、出力投影の前で比較した。K/V の差は復元浮動小数点値で集計し、Attention 入力時には BF16 に丸めた。3 区間を連結した相対 L2 ノルムであり、正答率やトークン生成品質を示す数値ではない。各行はこの実装内の条件変更で、他論文の実装との直接比較ではない。
-
-この例では単に回転するより列平均を分ける効果が大きい。σ による追加の改善は比較的小さく、3 区間とも √σ が最小だった。σ の大小が強く異なる場合、σ で割ると小振幅の座標も同じ重みで扱う一方、逆変換で大振幅側の丸め誤差が拡大し得る。√σ は両者の中間。これだけで全層・別入力での最適値は決められない。
+[目次](../README.ja.md)　·　[用語集](glossary.ja.md)

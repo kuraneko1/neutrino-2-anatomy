@@ -1,0 +1,17 @@
+{
+  "source": "https://huggingface.co/api/models/ggml-org/Inkling-2-Mini-GGUF/revision/0bdc580634ceac4c4d921f452777bf44228de9af?blobs=true",
+  "gguf_bytes": {
+    "Inkling-2-Mini-BF16.gguf": 52226509504,
+    "Inkling-2-Mini-IQ4_NL.gguf": 17627940768,
+    "Inkling-2-Mini-NVFP4.gguf": 17627963488,
+    "Inkling-2-Mini-Q8_0.gguf": 27820099264
+  },
+  "expert_bytes": {
+    "1": 3439853568,
+    "2": 6497501184,
+    "3": 9555148800,
+    "4": 12612796416,
+    "8": 24843386880,
+    "Neutrino-2": 4119198720
+  }
+}

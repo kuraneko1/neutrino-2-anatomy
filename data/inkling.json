@@ -1,0 +1,19 @@
+{
+  "revision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
+  "main_file_bytes": 19526019168,
+  "header_bytes": 148416,
+  "tensors": 1244,
+  "expert_metadata_tensors": 128,
+  "vision_elements": 318256128,
+  "vision_bytes": 636512256,
+  "text_elements_with_padding": 26070385152,
+  "total_elements": 26388641280,
+  "embedding_shape": [
+    201024,
+    2304
+  ],
+  "head_shape": [
+    201024,
+    2304
+  ]
+}
