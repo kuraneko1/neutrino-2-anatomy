@@ -81,7 +81,7 @@ The [CPU check](../data/validation.txt) matched both expanded tables and ten lay
 
 ## Expert counts by rate
 
-Rows give GU rates and columns give Down rates in bits per weight. Match both arrays by layer and expert ID.
+See [the heatmap](trellis.md#expert-map) for individual IDs. Rows give GU rates and columns give Down rates in bits per weight. Match both arrays by layer and expert ID.
 
 | GU ↓ / Down → | 1.00 | 1.25 | 1.50 | 1.75 | 2.00 |
 |---|---:|---:|---:|---:|---:|

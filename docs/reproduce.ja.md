@@ -57,7 +57,11 @@ export N2_WEIGHTS=/absolute/path/to/neutrino-2-server.weights
 python3 tools/kv/inputs.py "$N2_WEIGHTS"
 python3 tools/n2.py --verify > scratch/analysis.json
 diff -u data/analysis.json scratch/analysis.json
+python3 tools/n2.py --rates-csv > scratch/expert_rates.csv
+diff -u data/expert_rates.csv scratch/expert_rates.csv
 ```
+
+[ヒートマップの CSV](../data/expert_rates.csv) は各層 2 本、計 48 本のビット幅配列から作る。配列ごとにハッシュを照合し、各値を 4 で割って重み 1 個分の符号量に換算する。図の再生成は手順 7 を参照。
 
 ## 4. Expert を一つ復号する
 

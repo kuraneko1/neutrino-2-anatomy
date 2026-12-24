@@ -57,7 +57,11 @@ export N2_WEIGHTS=/absolute/path/to/neutrino-2-server.weights
 python3 tools/kv/inputs.py "$N2_WEIGHTS"
 python3 tools/n2.py --verify > scratch/analysis.json
 diff -u data/analysis.json scratch/analysis.json
+python3 tools/n2.py --rates-csv > scratch/expert_rates.csv
+diff -u data/expert_rates.csv scratch/expert_rates.csv
 ```
+
+The [heatmap CSV](../data/expert_rates.csv) comes from the 48 rate arrays. The reader checks each array’s digest and divides each byte by four to get code bits per weight. Regenerate the PNGs in step 7.
 
 ## 4. Decode one expert
 

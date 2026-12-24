@@ -24,11 +24,21 @@
 
 [QTIP の公開 HYB カーネル](https://github.com/Cornell-RelaxML/qtip)は 1 回に 2 個、Neutrino-2 は 4 個の値を取り出す。後者は 1 回分を 1 ビット増やすと、重み 1 個あたり **0.25 ビット**増える。
 
-## ビット幅はどこで変わるか
+<a name="expert-map"></a>
 
-24 層に 128 個ずつあるので、層番号と Expert ID の組は 3,072 通り。そのうち **1,202 組**で [GU と Down](glossary.ja.md#gu) に割り当てたビット幅が違った。GU は Down の 2 倍の重みを持つ。個数に応じた平均は符号だけで **1.338 ビット**、倍率とレート配列を含めると **1.347 ビット**になる。
+## 全 Expert のビット配分
 
-[図のビットを数値に戻す](weights.ja.md#example) · [全配分](weights.ja.md#rates)
+上は [Gate＋Up](glossary.ja.md#gu)、下は Down。縦が層番号（0〜23）、横が各層の Expert ID（0〜127）。濃いほど重み 1 個あたりの符号が長い。左の線は 3 回使う第 6〜17 層を示す。
+
+[![全 3072 組のビット配分。上が Gate＋Up、下が Down。共通の色尺度は 1.00〜2.00 ビット。](../figures/expert-map.png)](../figures/expert-map.png)
+
+[原寸で見る](../figures/expert-map.png) · [ID 別の数値を CSV で見る](../data/expert_rates.csv) · [配分の集計表](weights.ja.md#rates)
+
+**第 23 層**では上下の違いが最も多く、128 個中 96 個でビット幅が異なる。例えば ID 76 は Gate＋Up が 2.00 ビット、Down が 1.00 ビット。同じ ID でも層が違えば別の Expert になる。
+
+全層では **3,072 組中 1,202 組**で上下の幅が異なる。Gate＋Up は Down の 2 倍の重みを持つ。重みの個数で平均すると、図の符号だけで 1.338 ビット、倍率とビット幅の記録を含めると 1.347 ビットになる。
+
+[図のビットを数値に戻す](weights.ja.md#example)
 
 ---
 

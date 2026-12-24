@@ -10,6 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from kv.whiten import cache_bytes
+from matplotlib.colors import ListedColormap
 from matplotlib.font_manager import findfont
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
@@ -98,7 +99,7 @@ def save(ax, stem, ja=False):
                 raise ValueError((stem, t.get_text(), word, "overlap"))
         bounds.append((rect, t.get_text()))
     out = ROOT / "figures" / (stem + ("-ja" if ja else "") + ".png")
-    fig.savefig(out)
+    fig.savefig(out, dpi=fig.dpi)
     plt.close(fig)
 
 
@@ -175,6 +176,86 @@ def architecture():
     label(ax, 720, 181, "+", 18, DIM)
     label(ax, 945, 181, "= 48", 16, INK, bold=True)
     save(ax, "architecture")
+
+
+def expert_map():
+    """Each cell is one matrix, indexed by physical layer and local expert ID."""
+    with (ROOT / "data/expert_rates.csv").open() as file:
+        rows = list(csv.DictReader(file))
+    values = np.full((2, 24, 128), np.nan)
+    for row in rows:
+        layer, eid = int(row["layer"]), int(row["expert_id"])
+        if not (0 <= layer < 24 and 0 <= eid < 128) or np.isfinite(
+            values[0, layer, eid]
+        ):
+            raise ValueError(f"Unexpected expert coordinate {layer} / {eid}")
+        values[:, layer, eid] = float(row["gu_bpw"]), float(row["down_bpw"])
+    levels = np.arange(4, 9) / 4
+    if not np.isin(values, levels).all():
+        raise ValueError("Missing expert or unexpected bit width")
+
+    palette = ["#E6F1F5", "#A3D8EB", "#51AED5", BLUE, "#073858"]
+    # The 7 × 15 units per cell are rasterized at exactly three pixels per unit.
+    ax = canvas(956)
+    ax.figure.set_dpi(300)
+    left, width, row_height = 68, 7, 15
+    right = left + width * 128
+    label(ax, left, 31, "bit / weight", 13, DIM, "left", True)
+    for i, (rate, color) in enumerate(zip(levels, palette)):
+        pos = 230 + i * 151
+        box(ax, pos, 21, 40, 20, color, "#B2CBD6" if i == 0 else "none")
+        label(ax, pos + 51, 31, f"{rate:.2f}", 14, INK, "left", True)
+
+    for k, (name, top) in enumerate([("Gate + Up", 111), ("Down", 565)]):
+        label(ax, left, top - 46, name, 16, INK, "left", True)
+        label(ax, left - 14, top - 15, "L", 11, DIM, "right", True)
+        label(ax, right, top - 46, "Expert ID", 12, DIM, "right")
+        for i in [*range(0, 128, 8), 127]:
+            label(ax, left + (i + 0.5) * width, top - 15, i, 11, DIM)
+        bottom = top + row_height * 24
+        ax.imshow(
+            values[k],
+            extent=(left, right, bottom, top),
+            origin="upper",
+            aspect="auto",
+            cmap=ListedColormap(palette),
+            vmin=0.875,
+            vmax=2.125,
+            interpolation="nearest",
+            zorder=1,
+        )
+        for layer in range(24):
+            loop = 6 <= layer < 18
+            label(
+                ax,
+                left - 14,
+                top + (layer + 0.5) * row_height,
+                layer,
+                9.5,
+                BLUE if loop else DIM,
+                "right",
+                loop,
+            )
+        for x in range(8, 128, 8):
+            pos = left + x * width
+            ax.plot(
+                [pos, pos],
+                [top, bottom],
+                color=WHITE,
+                lw=0.85 if x % 16 == 0 else 0.45,
+                zorder=2,
+            )
+        for y in range(1, 24):
+            pos = top + y * row_height
+            ax.plot(
+                [left, right],
+                [pos, pos],
+                color=WHITE,
+                lw=1.5 if y in (6, 18) else 0.46,
+                zorder=2,
+            )
+        box(ax, 20, top + 6 * row_height, 4, 12 * row_height, BLUE, radius=1)
+    save(ax, "expert-map")
 
 
 def rates():
@@ -484,7 +565,7 @@ def attention(ja):
 
 if __name__ == "__main__":
     findfont(JP, fallback_to_default=False)
-    for draw in (release, window, rates, architecture, kv_size, decode):
+    for draw in (release, window, rates, expert_map, architecture, kv_size, decode):
         draw()
     for ja in (False, True):
         for draw in (attention, expert_size, change, kv_codec):

@@ -24,11 +24,21 @@ A longer step gives more choices. Each tile holds 144 groups of four weights, so
 
 [QTIP’s published HYB kernels](https://github.com/Cornell-RelaxML/qtip) return two values at a time. Neutrino-2 returns four. One additional bit per step therefore adds **0.25 bits per weight**.
 
-## What gets its own rate?
+<a name="expert-map"></a>
 
-Each layer has 128 experts. Across 24 layers that makes 3,072 layer–expert pairs. [GU and Down](glossary.md#gu) have different fixed rates in **1,202 pairs**. GU has twice as many weights. Weighting the two accordingly gives **1.338 bits per weight** for codes and **1.347** including scales and rate arrays.
+## Every expert by layer
 
-[Follow the example through the decoder](weights.md#example) · [All rate pairs](weights.md#rates)
+Read the same cell in both panels. Rows are physical layers (L0–23) and columns are expert IDs (0–127) within each layer. Darker means more code bits per weight. The side marks identify layers 6–17, which run three times.
+
+[![All 3072 layer–expert pairs. Gate and Up above and Down below. Both panels use 1.00 to 2.00 bits per weight.](../figures/expert-map.png)](../figures/expert-map.png)
+
+[Full resolution](../figures/expert-map.png) · [Exact rates by expert ID](../data/expert_rates.csv) · [Rate counts](weights.md#rates)
+
+**Layer 23** has the most mismatches. [Gate + Up and Down](glossary.md#gu) use different rates for 96 of its 128 experts. Expert 76 uses 2.00 bits for Gate + Up and 1.00 for Down. The same ID in another layer refers to a separate expert.
+
+Across all layers, **1,202 of 3,072 pairs** differ. Gate + Up contains twice as many weights as Down. The weighted average is 1.338 bits per weight for the codes shown here and 1.347 including scales and rate arrays.
+
+[Follow the example through the decoder](weights.md#example)
 
 ---
 

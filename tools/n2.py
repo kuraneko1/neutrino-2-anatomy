@@ -1,11 +1,13 @@
 """Read-only analysis of Neutrino-2 server FERMV510. Summary needs only Python."""
 
 import argparse
+import csv
 import hashlib
 import json
 import math
 import os
 import struct
+import sys
 import zlib
 from collections import Counter
 from pathlib import Path
@@ -66,6 +68,18 @@ class Weights:
         d = self.index[group, key][0]
         check(d[2] == "const", key)
         return d[-1]
+
+    def write_expert_rates(self, stream):
+        """Emit file-order expert IDs within each layer, without row scales."""
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["layer", "expert_id", "gu_bpw", "down_bpw"])
+        for layer in range(24):
+            group = f"L{layer:02d}"
+            gu, down = (self.read(group, side + "::rates") for side in ("gu", "dn"))
+            check(len(gu) == len(down) == 128, group)
+            for eid, (g, d) in enumerate(zip(gu, down, strict=True)):
+                check(4 <= g <= 8 and 4 <= d <= 8, (group, eid))
+                writer.writerow([layer, eid, f"{g / 4:.2f}", f"{d / 4:.2f}"])
 
     def summary(self):
         sizes, params, formats = Counter(), Counter(), Counter()
@@ -236,11 +250,23 @@ def main():
     p.add_argument(
         "--index", action="store_true", help="include full metadata and byte offsets"
     )
+    p.add_argument(
+        "--rates-csv",
+        action="store_true",
+        help="write both per-expert code rates as CSV",
+    )
     p.add_argument("--expert", nargs=3, metavar=("LAYER", "gu_OR_dn", "ID"))
     p.add_argument("--rotated", action="store_true", help="skip inverse rotation")
     p.add_argument("--out", help="save one float32 matrix as .npy")
     args = p.parse_args()
+    if args.rates_csv and (
+        args.verify or args.index or args.expert or args.out or args.rotated
+    ):
+        p.error("--rates-csv accepts only the checkpoint path")
     w = Weights(args.path)
+    if args.rates_csv:
+        w.write_expert_rates(sys.stdout)
+        return
     if args.expert:
         li, side, eid = args.expert
         x = expert(w, int(li), side, int(eid), args.rotated)

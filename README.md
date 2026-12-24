@@ -18,7 +18,7 @@ All 24 text layers remain. Most savings come from [experts](docs/glossary.md#exp
 |---|---|---|
 | 01 | [How does this differ from INT4?](docs/compare.md) | One code can choose several values together. |
 | 02 | [What does 10.87× mean?](docs/size.md) | It uses a 16-bit starting point. |
-| 03 | [How can four bits be enough?](docs/trellis.md) | At the lowest rate each step has 16 choices. |
+| 03 | [How can four bits be enough?](docs/trellis.md) | [Heatmap of all 3,072 experts](docs/trellis.md#expert-map) |
 | 04 | [Was there extra training?](docs/training.md) | Uncompressed weights changed too. The cause is open. |
 | 05 | [How does long context fit?](docs/cache.md) | Apple and NVIDIA use different caches. |
 

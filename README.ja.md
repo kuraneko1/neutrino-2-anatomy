@@ -18,7 +18,7 @@
 |---|---|---|
 | 01 | [普通の INT4 とどう違うか](docs/compare.ja.md) | 一つの番号で複数の値を選べる。 |
 | 02 | [何と比べて 10.87 倍か](docs/size.ja.md) | 比較の起点は 16 ビット換算の容量。 |
-| 03 | [なぜ 4 ビットで足りるか](docs/trellis.ja.md) | 最低レートでは次の候補が 16 通りに絞られる。 |
+| 03 | [なぜ 4 ビットで足りるか](docs/trellis.ja.md) | [全 3,072 Expert のヒートマップ](docs/trellis.ja.md#expert-map) |
 | 04 | [追加学習の痕跡はあるか](docs/training.ja.md) | 低ビット化していない重みも変化。原因は未確定。 |
 | 05 | [長い会話をどう記憶するか](docs/cache.ja.md) | Apple 版と NVIDIA 版で保存方法が違う。 |
 
