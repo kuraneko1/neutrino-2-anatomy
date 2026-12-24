@@ -1,6 +1,8 @@
 """Offline regression tests for both editions and the reference sizes."""
 
+import csv
 import json
+import math
 import re
 import unittest
 from pathlib import Path
@@ -34,6 +36,31 @@ class ReportTests(unittest.TestCase):
             fixed_shapes(data("analysis")), data("baselines")["expert_bytes"]
         )
         self.assertEqual(round(fixed_shapes(data("analysis"))["2"] / 1e9, 2), 6.50)
+
+    def test_comparison_scope(self):
+        with (ROOT / "data/weight_diff.csv").open() as file:
+            rows = list(csv.DictReader(file))
+        n = sum(int(r["elements"]) for r in rows)
+        a = data("analysis")
+        self.assertEqual(
+            n, sum(a["parameters"][k] for k in ("side_native", "side_q8_g64", "bias"))
+        )
+        self.assertEqual(round(100 * n / a["total_params"], 2), 0.15)
+
+        def relative(group, count=None):
+            sample = [
+                r
+                for r in rows
+                if r["group"] == group
+                and (count is None or int(r["elements"]) == count)
+            ]
+            ds = [int(r["elements"]) * float(r["rms_diff"]) ** 2 for r in sample]
+            refs = [d / float(r["relative_l2"]) ** 2 for d, r in zip(ds, sample)]
+            return math.sqrt(sum(ds) / sum(refs))
+
+        self.assertEqual(round(relative("sink") / relative("attn_conv")), 178)
+        self.assertEqual(round(relative("controller_q8", 294912) * 100, 3), 3.735)
+        self.assertEqual(round(relative("controller_q8", 147456) * 100, 3), 0.678)
 
     def test_links(self):
         pages = [*ROOT.glob("README*.md"), *(ROOT / "docs").glob("*.md")]

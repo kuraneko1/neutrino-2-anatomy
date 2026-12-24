@@ -2,27 +2,30 @@
 
 # Did they train it again?
 
-**Terms**　[FP32 / BF16](glossary.md#precision) · [Attention sink](glossary.md#sink) · [Query](glossary.md#query) · [Convolution](glossary.md#conv) · [Router](glossary.md#router) · [L2](glossary.md#error) · [Low-rank correction](glossary.md#rank) · [QAT and distillation](glossary.md#training)
+**Terms**　[FP32 / BF16](glossary.md#precision) · [Attention sink](glossary.md#sink) · [KV cache](glossary.md#kv) · [Convolution](glossary.md#conv) · [Router](glossary.md#router) · [L2](glossary.md#error) · [Low-rank correction](glossary.md#rank) · [QAT and distillation](glossary.md#training)
 
-**Something changed outside the compressed matrices.** That rules out a conversion that left all other weights untouched. We cannot tell from those changes whether anyone ran a training step.
+**The public weights changed outside the low-bit matrices.** That leaves open whether Fermion ran additional training.
 
-Compare the first two rows below. Almost every query element changed, yet the change was small. The sink weights changed in fewer places but moved much further overall.
+We compared 38.8 million values across all 24 layers. That covers only **0.15% of the model**. The comparison excludes the expert matrices, main attention projections and vocabulary tables.
 
-| Compared with [Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) | Elements changed | Relative L2 |
+## How large were the changes?
+
+| Compared with [Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) | Values changed | Relative L2 |
 |---|---:|---:|
-| Residual and loop queries · FP32 | 99.99% | 0.082% |
-| Attention sink · BF16 | 83.90% | 1.620% |
-| Router bias · FP32 | 0% | 0% |
+| Short filter after attention | 99.99% | 0.0091% |
+| Attention sink | 83.90% | 1.6202% |
+| KV filter generator | 90.00% | 1.4347% |
+| Router bias | 0% | 0% |
+
+Nearly every filter value changed. The sink changed in fewer places, but its relative change was **about 178 times larger**.
 
 ## Could it just be rounding?
 
-Both checkpoints use the same precision for the three rows above. For the short convolutions, we also rounded the new values back to the original precision. **36.74%** of elements after attention and **58.23%** after the feed-forward stage still differed.
+The sink uses BF16 in both files. Rounding the new filter back to the original BF16 precision still left **36.74%** of its values different.
 
-## What remains open
+A different starting checkpoint, numerical rescaling or recovery training could explain the differences. Even the rank-32 corrections can be [computed without training](https://arxiv.org/abs/2410.21271). No logs or intermediate weights establish QAT, distillation or which layers were frozen.
 
-The differences fit recovery tuning, a different starting checkpoint or other numerical edits. The rank-32 correction matrices are also inconclusive. [EoRA](https://arxiv.org/abs/2410.21271) can compute them without gradient training.
-
-No training logs or intermediate checkpoints were available. We cannot identify QAT, distillation or frozen layers. [Matching method](weights.md#comparison) · [Measurements](../data/weight_diff.txt)
+[Comparison method](weights.md#comparison) · [Measurements](../data/weight_diff.txt)
 
 ---
 

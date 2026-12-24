@@ -90,12 +90,23 @@ We compared 475 side entries plus router biases against a [pinned official check
 | Tensor | Different elements | Relative L2 |
 |---|---:|---:|
 | Attention sink, BF16 on both sides | 1,113,501 / 1,327,104 | 1.6202% |
+| Global KV filter generator | 530,856 / 589,824 | 1.4347% |
+| Local KV filters | 163,824 / 163,840 | 0.0236% |
 | Residual and loop queries, FP32 | 239,585 / 239,616 | 0.0821% |
 | Post-attention convolution | 221,160 / 221,184 | 0.0091% |
 | Post-MLP convolution | 221,180 / 221,184 | 0.0972% |
 | Router bias, FP32 | 0 / 3,072 | 0% |
 
+The [CSV](../data/weight_diff.csv) covers 38,797,824 values. Closest-direction pairing favors similar query vectors. Rounding the post-attention, post-MLP and local KV filters back to BF16 leaves 36.74%, 58.23% and 29.99% of values unequal.
+
+<details>
+<summary>Eight-bit controls</summary>
+
+The pooled controller difference of 0.846% hides two groups. The 48 down projections differ by 3.735% and the 96 forget and gain projections by 0.678%. These groups have equal numbers of elements but different reference norms. The pooled relative error uses the norms of the concatenated arrays.
+
 Group-64 symmetric Q8 applied to original router weights gives 0.667% relative error. The decoded router weights differ by 2.195%. This baseline depends on the quantizer.
+
+</details>
 
 ---
 

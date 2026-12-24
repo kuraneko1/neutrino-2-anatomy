@@ -2,27 +2,30 @@
 
 # 追加学習の痕跡はあるか
 
-**用語**　[FP32 / BF16](glossary.ja.md#precision) · [Attention sink](glossary.ja.md#sink) · [Query](glossary.ja.md#query) · [畳み込み](glossary.ja.md#conv) · [ルータとバイアス](glossary.ja.md#router) · [L2](glossary.ja.md#error) · [低ランク補正](glossary.ja.md#rank) · [QAT と蒸留](glossary.ja.md#training)
+**用語**　[FP32 / BF16](glossary.ja.md#precision) · [Attention sink](glossary.ja.md#sink) · [KV キャッシュ](glossary.ja.md#kv) · [畳み込み](glossary.ja.md#conv) · [ルータとバイアス](glossary.ja.md#router) · [L2](glossary.ja.md#error) · [低ランク補正](glossary.ja.md#rank) · [QAT と蒸留](glossary.ja.md#training)
 
-**低ビット化していない重みも変わっていた。** 公開版の一部を丸めて残りをそのままコピーした、という説明では合わない。追加学習を行ったかどうかは、この差だけでは決められない。
+**低ビット化していない重みにも差があった。** その差だけで追加学習を行ったかどうかは決められない。
 
-表の上 2 行を比べると、Query はほぼ全要素が変わっていても変化は小さい。Attention sink は変化した箇所が少ないのに、全体のずれは大きい。
+全 24 層で約 3,880 万個の値を比較した。モデル全体の **0.15%** にあたる。Expert 本体、Attention の主要な行列、語彙表は比較対象に含めていない。
+
+## どれほど変わったか
 
 | [元の Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) との比較 | 値が違う割合 | 相対 L2 差 |
 |---|---:|---:|
-| 残差・ループ用 Query · FP32 | 99.99% | 0.082% |
-| Attention sink · BF16 | 83.90% | 1.620% |
-| ルータのバイアス · FP32 | 0% | 0% |
+| Attention 後の短いフィルタ | 99.99% | 0.0091% |
+| Attention sink | 83.90% | 1.6202% |
+| KV 用フィルタの生成行列 | 90.00% | 1.4347% |
+| ルータのバイアス | 0% | 0% |
+
+フィルタの値はほぼすべて変わった。ところが元の大きさに対する変化幅は、変わった箇所の少ない Attention sink の方が**約 178 倍大きい**。
 
 ## 丸めだけで説明できるか
 
-上の 3 項目は比較元と保存精度が同じだった。保存精度が違う短い畳み込みは、元の精度に丸め直して比較した。それでも Attention 後の **36.74%**、特徴を加工する段の後の **58.23%** に差が残った。
+Attention sink は両方とも BF16。フィルタも元の BF16 に丸め直して比べたが、**36.74%** の値に差が残った。
 
-## 断定できないこと
+別の重みから出発した可能性、倍率の調整、精度を回復するための追加学習が考えられる。ランク 32 の補正は[学習なしでも計算できる](https://arxiv.org/abs/2410.21271)。学習ログや途中の重みがないため、QAT や蒸留の有無、固定した層は特定できない。
 
-精度回復のための調整、元にした重みの違い、別の数値変換が考えられる。ランク 32 の補正行列も [EoRA](https://arxiv.org/abs/2410.21271) のように学習なしで作れる。
-
-学習ログも途中の重みも確認できていない。QAT や蒸留を行ったか、どの層を固定したかは未確定だ。[比較方法](weights.ja.md#comparison) · [実測値](../data/weight_diff.txt)
+[比較方法](weights.ja.md#comparison) · [実測値](../data/weight_diff.txt)
 
 ---
 
