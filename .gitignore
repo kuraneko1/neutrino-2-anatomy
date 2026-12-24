@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+*.weights
+*.bin
+*.so
+*.npy
+*.npz
+*.safetensors
+*.dylib
+*.metallib
+*.ll
+*.pt
+.env
+.DS_Store
+scratch/
