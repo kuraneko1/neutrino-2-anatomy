@@ -7,7 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
-from tools.baselines import fixed_shapes
+from tools.baselines import fixed_shapes, scalar_example
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,6 +36,23 @@ class ReportTests(unittest.TestCase):
             fixed_shapes(data("analysis")), data("baselines")["expert_bytes"]
         )
         self.assertEqual(round(fixed_shapes(data("analysis"))["2"] / 1e9, 2), 6.50)
+
+    def test_scalar_example(self):
+        example = scalar_example()
+        self.assertEqual(example, data("baselines")["scalar_example"])
+        self.assertEqual(example["NF4"], [0.084, -0.096, 1.05, -1.05])
+        self.assertEqual(example["INT4"], [0.07, -0.07, 0.91, -1.05])
+        for file in (ROOT / "docs").glob("compare*.md"):
+            text = file.read_text().replace("−", "-")
+            rows = [
+                line.split("|")[3:7]
+                for line in text.splitlines()
+                if line.startswith("| ") and line.count("|") == 7
+            ]
+            self.assertEqual(
+                [[float(x) for x in row] for row in rows[1:]],
+                [example[k] for k in ("input", "INT4", "NF4", "INT2", "sign")],
+            )
 
     def test_comparison_scope(self):
         with (ROOT / "data/weight_diff.csv").open() as file:

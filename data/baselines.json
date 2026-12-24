@@ -1,5 +1,37 @@
 {
   "source": "https://huggingface.co/api/models/ggml-org/Inkling-2-Mini-GGUF/revision/0bdc580634ceac4c4d921f452777bf44228de9af?blobs=true",
+  "scalar_example": {
+    "input": [
+      0.1,
+      -0.12,
+      0.95,
+      -1.05
+    ],
+    "INT4": [
+      0.07,
+      -0.07,
+      0.91,
+      -1.05
+    ],
+    "INT2": [
+      0.35,
+      -0.35,
+      1.05,
+      -1.05
+    ],
+    "NF4": [
+      0.084,
+      -0.096,
+      1.05,
+      -1.05
+    ],
+    "sign": [
+      0.555,
+      -0.555,
+      0.555,
+      -0.555
+    ]
+  },
   "gguf_bytes": {
     "Inkling-2-Mini-BF16.gguf": 52226509504,
     "Inkling-2-Mini-IQ4_NL.gguf": 17627940768,
@@ -12,6 +44,7 @@
     "3": 9555148800,
     "4": 12612796416,
     "8": 24843386880,
+    "NF4_FP32_scale_64": 13759414272,
     "Neutrino-2": 4119198720
   }
 }

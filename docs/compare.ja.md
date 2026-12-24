@@ -2,44 +2,54 @@
 
 # 4 ビットで何を表せるか
 
-**用語**　[重み](glossary.ja.md#weight) · [量子化](glossary.ja.md#quant) · [平均ビット数](glossary.ja.md#bpw) · [INT4 と NF4](glossary.ja.md#formats) · [スカラー量子化](glossary.ja.md#scalar) · [ベクトル量子化](glossary.ja.md#vector) · [スケール](glossary.ja.md#scale) · [GGUF](glossary.ja.md#gguf) · [GPTQ / QTIP](glossary.ja.md#method) · [Expert](glossary.ja.md#expert)
+**用語**　[重み](glossary.ja.md#weight) · [量子化](glossary.ja.md#quant) · [平均ビット数](glossary.ja.md#bpw) · [INT4 と NF4](glossary.ja.md#formats) · [スカラー量子化](glossary.ja.md#scalar) · [ベクトル量子化](glossary.ja.md#vector) · [スケール](glossary.ja.md#scale) · [GGUF](glossary.ja.md#gguf) · [トレリス](glossary.ja.md#trellis) · [GPTQ / QTIP](glossary.ja.md#method) · [Expert](glossary.ja.md#expert)
 
-**重み 4 個**を保存してみる。普通の INT4 は 1 個に 4 ビット、合計 16 ビットを使う。Neutrino-2 は最小なら 4 個まとめて追加 4 ビットで済む。前の組に応じて、次に選べる組を絞るからだ。
+普通の INT4 は**重み 4 個に 16 ビット**使う。Neutrino-2 は最小なら**追加 4 ビット**で済む。違いは、一つの番号で何を選ぶかにある。
 
-| 方式 | 番号で選ぶもの | 4 個分のビット数¹ |
-|---|---|---:|
-| BF16 | 1 個ずつ浮動小数点で保存 | 64 |
-| 等間隔 INT4 | 1 個ずつ等間隔の 16 候補 | 16 |
-| [NF4](https://arxiv.org/abs/2305.14314) | 1 個ずつ間隔が異なる 16 候補 | 16 |
-| 等間隔 INT2 | 1 個ずつ 4 候補 | 8 |
-| [QuIP# E8P](https://proceedings.mlr.press/v235/tseng24a.html) | 8 個の組を 16 ビットで選択 | 8 |
-| 符号だけの 1 ビット | 1 個ずつ正か負か | 4 |
-| [QTIP HYB](https://github.com/Cornell-RelaxML/qtip) | 前のビットを再利用して 2 個ずつ選択 | 8 / 12 / 16 |
-| **Neutrino-2 の Expert** | 前のビットを再利用して 4 個ずつ選択 | **4 / 5 / 6 / 7 / 8** |
+## 数値を一つずつ丸める
 
-¹ 符号だけを重み 4 個分に換算。倍率、表、余白は除外した。QTIP は公開カーネルの例。[GPTQ](https://arxiv.org/abs/2210.17323) は丸め誤差を考慮して番号を決める手法で、INT4 などと組み合わせて使える。
+| 方式 | 4 個分のビット | 1 個目 | 2 個目 | 3 個目 | 4 個目 |
+|---|---:|---:|---:|---:|---:|
+| 元の値 | — | 0.10 | −0.12 | 0.95 | −1.05 |
+| INT4 | 16 | 0.07 | −0.07 | 0.91 | −1.05 |
+| [NF4](https://arxiv.org/pdf/2305.14314#page=24) | 16 | 0.084 | −0.096 | 1.05 | −1.05 |
+| INT2 | 8 | 0.35 | −0.35 | 1.05 | −1.05 |
+| 正負のみ | 4 | 0.555 | −0.555 | 0.555 | −0.555 |
 
-## 同じ 4 ビットでも候補が違う
+この例の INT4 と INT2 は −1.05 から +1.05 まで等間隔に候補を置く。NF4 は 1.05 を倍率に使い、0 付近の候補を多く取る。INT4 と比べると 0.10 は元に近いが、0.95 は逆に遠くなる。正負だけを記録する例では4 個すべてに絶対値の平均 0.555 を使った。[例の計算式](../tools/baselines.py)
 
-符号だけなら、共通の大きさに正負を付けた 16 通り。Neutrino-2 の最低レートも**次の候補は 16 通り**だが、組の中で 4 個の値がそれぞれ違う大きさを持てる。候補となる 16 行は、直前のビットで変わる。
+## 数値を組で選ぶ
 
-## 同じ重みを保存したら何 GB か
+| 方式 | 1 回に取り出す個数 | 重み 4 個分のビット |
+|---|---:|---:|
+| [QuIP# E8P](https://proceedings.mlr.press/v235/tseng24a.html) | 8 | 8 |
+| [QTIP HYB 公開実装](https://github.com/Cornell-RelaxML/qtip) | 2 | 8 / 12 / 16 |
+| **Neutrino-2 の Expert** | **4** | **4 / 5 / 6 / 7 / 8** |
 
-Expert の重み 24,461,180,928 個だけで比較する。固定ビットの方式は 128 個に 1 個の 16 ビット倍率を持つと仮定した。重み 1 個あたり **0.125 ビット**の追加になる。Neutrino-2 は実際の倍率とレート配列を含めた。
+正負だけの 4 ビットで選べるのは固定の 16 通り。Neutrino-2 で 4 ビットずつ進む場合も**候補は 16 通り**だが、表の 65,536 行からどの 16 行を選べるかが直前のビットで変わる。1 行の中でも 4 個の値が別々の大きさを持てる。[窓が動く図を見る](trellis.ja.md)
 
-| Expert の保存方式 | GB | 根拠 |
-|---|---:|---|
-| INT4 | 12.61 | 試算 |
-| INT3 | 9.56 | 試算 |
-| INT2 | 6.50 | 試算 |
-| **Neutrino-2** | **4.12** | 実ファイル |
-| 符号だけの 1 ビット | 3.44 | 試算 |
+ここまでは符号だけの比較。[GPTQ](https://arxiv.org/abs/2210.17323) は丸め誤差を考慮して番号を決める手法で、INT4 などと組み合わせて使う。
 
-容量だけなら 1 ビットの方が小さい。精度と速度の優劣には別の実験が要る。共有の 4 KiB の表と Expert 以外は除外した。[バイト数](../data/baselines.json) · [計算式](../tools/baselines.py)
+## 倍率も含めると何 GB か
 
-## 実際の配布ファイル
+Expert の重み 24,461,180,928 個を比べる。例えば 128 個で 16 ビットの倍率を一つ共有すると、1 個あたり 0.125 ビット増える。
 
-[ggml-org](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/0bdc580634ceac4c4d921f452777bf44228de9af) の BF16 は 52.23 GB、Q8_0 は 27.82 GB。NVFP4 と IQ4_NL はいずれも 17.63 GB で、第 0〜19 層の Expert を 4 ビット化し、他の大きな行列は高い精度で保持する。画像用のファイルは別配布。Neutrino-2 の 4.80 GB 版は専用エンジンを使う。収録範囲と各部の精度が異なる点に注意したい。
+| 方式 | 符号のみ | 倍率込み | 倍率の保存方法 |
+|---|---:|---:|---|
+| INT4 | 12.23 GB | 12.61 GB | 128 個に 16 ビット |
+| NF4 | 12.23 GB | 13.76 GB | 64 個に 32 ビット |
+| INT2 | 6.12 GB | 6.50 GB | 128 個に 16 ビット |
+| **Neutrino-2** | **4.09 GB** | **4.12 GB** | 実際の倍率とビット幅の記録 |
+| 正負のみ | 3.06 GB | 3.44 GB | 128 個に 16 ビット |
+
+Neutrino-2 だけが実測。ほかは表の条件で試算し、ゼロの位置を示す追加データは持たせていない。共有の表は全方式で除外した。容量だけなら正負のみが最小。精度や速度の比較はしていない。[バイト数の内訳](../data/baselines.json)
+
+<details>
+<summary>4 ビットの GGUF 版がどちらも 17.63 GB になる理由</summary>
+
+[ggml-org](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/blob/0bdc580634ceac4c4d921f452777bf44228de9af/README.md) は第 0〜19 層の Expert に NVFP4 または IQ4_NL を使い、残りの大きな行列を Q8_0 で保存している。BF16 版は既に量子化した Expert の保存幅を広げたもの。失った情報は戻らない。画像用のファイルは別配布。
+
+</details>
 
 ---
 
