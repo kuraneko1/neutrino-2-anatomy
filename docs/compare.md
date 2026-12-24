@@ -32,7 +32,12 @@ The tables above count codes only. [GPTQ](glossary.md#method) ([paper](https://a
 
 ## Expert storage including scales
 
-For the same 24,461,180,928 expert weights, a scale shared over 128 weights costs 0.125 extra bits per weight if stored in 16 bits.
+This comparison holds the number of expert weights fixed at 24.46 billion. INT4 and NF4 both need **12.23 GB** of codes. The difference below comes from how often and how precisely we store their scales.
+
+![Expert storage including metadata. INT4 12.61 GB, NF4 13.76 GB, INT2 6.50 GB, Neutrino-2 4.12 GB and sign only 3.44 GB.](../figures/expert-size.png)
+
+<details>
+<summary>Codes and scale assumptions</summary>
 
 | Method | Codes | With scales | Scale assumption |
 |---|---:|---:|---|
@@ -42,7 +47,9 @@ For the same 24,461,180,928 expert weights, a scale shared over 128 weights cost
 | **Neutrino-2** | **4.09 GB** | **4.12 GB** | Actual scales and rate bytes |
 | Sign only | 3.06 GB | 3.44 GB | 16 bits per 128 |
 
-Only Neutrino-2 is measured. All other rows are estimates with the stated scales and no separate zero points. Shared tables are excluded. Binary signs cost less here. No head-to-head accuracy or speed test was run. [Byte counts](../data/baselines.json)
+</details>
+
+Only Neutrino-2 is measured. The estimates use one 16-bit scale per 128 weights except NF4, which uses 32 bits per 64. Shared tables and separate zero points are excluded. These sizes cannot predict accuracy or speed. [Byte counts](../data/baselines.json)
 
 <details>
 <summary>Why two 4-bit GGUF files both take 17.63 GB</summary>

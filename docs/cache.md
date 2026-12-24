@@ -8,12 +8,19 @@ The **4.80 GB** file holds weights. A conversation needs extra memory. The [KV c
 
 ## How much memory?
 
+![At 128K tokens the NVIDIA BF16 cache needs 4.463 GB. Apple Balanced and Compact need 1.010 GB and 0.853 GB.](../figures/kv-size.png)
+
+<details>
+<summary>Token counts and allocations</summary>
+
 | Input plus generated tokens | Apple Compact | Apple Balanced | NVIDIA BF16 |
 |---:|---:|---:|---:|
 | 32,768 · default | 0.274 GB | 0.318 GB | 1.242 GB |
 | 131,072 · advertised limit | 0.853 GB | 1.010 GB | 4.463 GB |
 
-These are calculated cache allocations for runtime 0.3.19. The [Apple presets](https://huggingface.co/FermionResearch/Neutrino-2) compress completed blocks. The NVIDIA path uses [BF16](glossary.md#float). We did not test Neutrino-2 at Inkling’s original 1,048,576-token window.
+</details>
+
+32K is the default. The advertised limit is 128K (131,072 tokens) including the reply. The bars show cache memory alone. The [Apple presets](https://huggingface.co/FermionResearch/Neutrino-2) compress completed blocks. The NVIDIA path uses [BF16](glossary.md#float). We did not test Neutrino-2 at Inkling’s original 1,048,576-token window.
 
 ## Where do the bits go?
 
@@ -33,7 +40,9 @@ For 8.1, 8.2 and 8.3, store 8.2 once and encode −0.1, 0 and +0.1. The kernel a
 
 ![Relative attention output error against BF16](../figures/attention.png)
 
-Bars show [relative output error](glossary.md#error) against BF16. Lower is better. Purple marks the default σ setting. Using √σ instead gave the lowest error in all three slices. Removing length correction increased output error from **5.07% to 7.03%** even as K and V individually became more accurate.
+Left shows [relative output error](glossary.md#error) against BF16. Lower is better. The default divides by σ. Dividing by its square root gave the lowest error in all three slices.
+
+Right shows why the target matters. Turning off norm matching reduced K and V errors but increased output error from **5.07% to 7.03%**.
 
 We simulated both K and V together on CPU using layer 0 and three consecutive slices of one document. This tests the corrections within Fermion-KV. It does not measure long-context answer quality or accuracy against a uniform grid. [Experiment details](kv.md#probe) · [Data](../data/kv.json)
 

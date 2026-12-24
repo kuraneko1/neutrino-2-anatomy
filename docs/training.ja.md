@@ -10,6 +10,11 @@
 
 ## どれほど変わったか
 
+![Attention 後の短いフィルタと Attention sink の変化率は 99.99% と 83.90%。相対 L2 差は 0.0091% と 1.6202%。](../figures/change-metrics-ja.png)
+
+<details>
+<summary>数値と比較元</summary>
+
 | [元の Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) との比較 | 値が違う割合 | [相対 L2 差](glossary.ja.md#error) |
 |---|---:|---:|
 | Attention 後の短いフィルタ | 99.99% | 0.0091% |
@@ -17,7 +22,9 @@
 | KV 用フィルタの生成行列 | 90.00% | 1.4347% |
 | ルータのバイアス | 0% | 0% |
 
-Attention 後のフィルタはほぼ全要素が変わった。変化した割合が低い Attention sink の方が、相対 L2 差はこのフィルタの **約 178 倍**だった。
+</details>
+
+左は値が変わった割合、右は[変化の大きさ](glossary.ja.md#error)。Attention 後の短いフィルタはほぼ全要素が変わった。変化した割合が低い Attention sink の方が、相対 L2 差はこのフィルタの **約 178 倍**だった。
 
 ## 丸めだけで説明できるか
 

@@ -27,11 +27,15 @@ Each block stores four 128-element FP16 vectors per head, the means and scales f
 (256 + P) × 4,096 + N × [8,192 + B × (32 + 128 × (key_bits + value_bits))]
 ```
 
-The 256 denotes capacity of the FP16 tail buffer. Its occupancy varies. For sliding attention, P = 0, B = 64 and N = 18 in a ring. For global attention, P = 4, B = 128 and N = ceil(context / 128). The 131,072-token configuration has 40 sliding, seven ordinary global and one final global pass. Summing their individual widths gives **853,180,416** bytes in Compact and **1,010,073,600** in Balanced. These are KV allocations only. The [model card](https://huggingface.co/FermionResearch/Neutrino-2) reports rounded values of 0.85 and 1.01 GB.
+All terms are bytes across eight heads. B counts tokens. The code term is 128 × (key_bits + value_bits) bytes per token. The 256 denotes capacity of the FP16 tail buffer. Its occupancy varies. For sliding attention, P = 0, B = 64 and N = 18 in a ring. For global attention, P = 4, B = 128 and N = ceil(context / 128). The 131,072-token configuration has 40 sliding, seven ordinary global and one final global pass. Summing their individual widths gives **853,180,416** bytes in Compact and **1,010,073,600** in Balanced. These are KV allocations only. The [model card](https://huggingface.co/FermionResearch/Neutrino-2) reports rounded values of 0.85 and 1.01 GB.
 
 </details>
 
 ## Encoding
+
+![64 tokens across eight heads. K2/V2 stores 32 KiB of codes plus 8 KiB of channel statistics and 2 KiB of token scales.](../figures/kv-codec.png)
+
+One local Compact block (K2/V2) covers 64 tokens, 8 heads and 128 coordinates per head for each of K and V. The three buffers total **42 KiB**. The read path combines them to score keys and sum weighted values.
 
 Consider K or V separately for one pass, head and block. The matrix X has B rows and 128 columns. The following operations use per-coordinate multiplication and division. Let h round to FP16 and define RMS with a small stabilizer. The [NumPy implementation](../tools/kv/whiten.py) accumulates in higher precision than the shader.
 
@@ -47,7 +51,7 @@ No off-diagonal covariance is estimated. The transform can leave correlated coor
 
 **2. Normalize each row.** For token x, %312–%325 and %438–%451 form z = (x − μ) / s and a = h(RMS(z)). RMS is the square root of the mean of the squared coordinates plus 10⁻¹². The kernel does not subtract another row mean.
 
-**3. Rotate and quantize.** A deterministic sign vector depends on pass and KV head. Let R denote the normalized Hadamard transform after those sign flips. Both K and V use that rotation across blocks. Instructions %189–%219, %324–%360 and %450–%484 transform Rz / max(a, 10⁻⁶) and quantize coordinates to 4, 8 or 16 fixed reconstruction levels. At two bits, zero is a boundary. The levels are ±0.4521484375 and ±1.5048828125. The [centroid check](../tools/kv/centroids.py) compares against Gaussian and spherical Lloyd–Max solutions. Neither exactly reproduces all the stored levels. Their origin is undetermined.
+**3. Rotate and quantize.** A deterministic sign vector depends on pass and KV head. Let R denote the normalized Hadamard transform after those sign flips. K and V share the same signs and rotation across blocks within a pass and head. Instructions %189–%219, %324–%360 and %450–%484 transform Rz / max(a, 10⁻⁶) and quantize coordinates to 4, 8 or 16 fixed reconstruction levels. At two bits, zero is a boundary. The levels are ±0.4521484375 and ±1.5048828125. The [centroid check](../tools/kv/centroids.py) compares against Gaussian and spherical Lloyd–Max solutions. Neither exactly reproduces all the stored levels. Their origin is undetermined.
 
 **4. Match the length after quantization.** Let c be the decoded vector of scalar levels. In the standard path, %425–%434 and %487–%500 replace a with a′ = h(a / RMS(c)). This targets the length in standardized coordinates. The restored vector in the original coordinates is
 
@@ -86,7 +90,7 @@ The [CPU probe](../tools/kv/probe.py) splits the first 3,072 model-card tokens i
 
 | Adjustment | Key error | Value error | Attention output error |
 |---|---:|---:|---:|
-| No mean or scale | 34.26% | 30.57% | 8.90% |
+| No column adjustment | 34.26% | 30.57% | 8.90% |
 | Subtract mean | 29.64% | 19.53% | 5.45% |
 | Mean and σ, default | 29.90% | 20.35% | 5.07% |
 | Mean and √σ | 28.24% | 16.79% | **4.44%** |

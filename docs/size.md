@@ -6,12 +6,9 @@
 
 **The 24 layers are still there.** The model keeps all [128 experts](glossary.md#expert) per layer and selects eight for [each token](glossary.md#token). Selecting fewer experts saves work at inference time. The checkpoint must still store all of them.
 
-```text
-0–5         6–17        18–23
-6 × 1   +   12 × 3   +   6 × 1   =   48
-```
+![Layers 0–5 and 18–23 run once. Layers 6–17 run three times. Six plus 36 plus six gives 48 visits.](../figures/architecture.png)
 
-The middle 12 layers share weights across three passes. Each pass keeps its own [KV history](cache.md). [Inkling-2-Mini already does this](https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c/config.json). This explains how 24 layers perform 48 visits.
+The middle 12 layers share weights across three passes. Each pass keeps its own [KV history](cache.md). [Inkling-2-Mini already does this](https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c/config.json). The four open squares mark layers that read the full history. Two run three times, for eight full-history visits in all.
 
 ## Why the experts matter
 

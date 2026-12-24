@@ -117,6 +117,35 @@ class ReportTests(unittest.TestCase):
                 )
                 offset = text.index(row, offset) + len(row)
 
+    def test_bilingual_figure_inventory(self):
+        used = set()
+        for page in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]:
+            if page.name.endswith(".ja.md"):
+                continue
+            stems = []
+            for f in (page, page.with_suffix(".ja.md")):
+                images = re.findall(r"!\[([^\]]*)\]\(([^)]+)\)", f.read_text())
+                names = []
+                for alt, url in images:
+                    self.assertTrue(alt.strip())
+                    image = (f.parent / url).resolve()
+                    self.assertEqual(image.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+                    names.append(image.stem.removesuffix("-ja"))
+                    used.add(image)
+                stems.append(names)
+            self.assertEqual(*stems)
+        self.assertEqual(used, set((ROOT / "figures").glob("*.png")))
+
+    def test_detail_tables(self):
+        for p in (ROOT / "docs").glob("*.md"):
+            text = p.read_text()
+            self.assertEqual(text.count("<details>"), text.count("</details>"), p)
+            for detail in re.findall(r"<details>(.*?)</details>", text, re.S):
+                rows = [line for line in detail.splitlines() if line.startswith("|")]
+                if rows:
+                    self.assertRegex(rows[1], r"^\|[-: |]+$", p)
+                    self.assertEqual(len({row.count("|") for row in rows}), 1, p)
+
     def test_links(self):
         pages = [*ROOT.glob("README*.md"), *(ROOT / "docs").glob("*.md")]
         for p in pages:

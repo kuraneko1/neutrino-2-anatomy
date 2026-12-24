@@ -10,6 +10,11 @@ We compared 38.8 million values across all 24 layers. That covers only **0.15% o
 
 ## How large were the changes?
 
+![Post-attention filter and attention sink. Changed shares of 99.99% and 83.90% correspond to relative L2 changes of 0.0091% and 1.6202%.](../figures/change-metrics.png)
+
+<details>
+<summary>Exact figures and source</summary>
+
 | Compared with [Inkling](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c) | Values changed | Relative L2 |
 |---|---:|---:|
 | Short filter after attention | 99.99% | 0.0091% |
@@ -17,7 +22,9 @@ We compared 38.8 million values across all 24 layers. That covers only **0.15% o
 | KV filter generator | 90.00% | 1.4347% |
 | Router bias | 0% | 0% |
 
-Almost every post-attention filter value changed. The sink changed in fewer places but had **178 times the [relative L2 difference](glossary.md#error)** of that filter.
+</details>
+
+Left shows the share of changed values. Right shows the [relative L2 difference](glossary.md#error). Fewer sink values changed, yet the relative difference was **178 times larger** than for the short filter.
 
 ## Could it just be rounding?
 

@@ -98,7 +98,7 @@ diff -u data/weight_diff.txt scratch/weight_diff.txt
 
 ## 7. Optional tools
 
-Run `python3 tools/figures.py` to overwrite the PNGs using the recorded JSON and Matplotlib. Install Noto Sans CJK JP for Japanese labels.
+Run `python3 tools/figures.py` to overwrite the PNGs using the recorded JSON and CSV data with Matplotlib. Install Noto Sans CJK JP for Japanese labels.
 
 <details>
 <summary>Inspect the binaries without executing their kernels</summary>

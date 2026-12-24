@@ -8,12 +8,19 @@
 
 ## どれだけメモリが要るか
 
+![128K トークンで NVIDIA BF16 は 4.463 GB、Apple Balanced は 1.010 GB、Compact は 0.853 GB。](../figures/kv-size.png)
+
+<details>
+<summary>トークン数と割り当て容量</summary>
+
 | 入力と生成の合計 | Apple Compact | Apple Balanced | NVIDIA BF16 |
 |---:|---:|---:|---:|
 | 32,768 · 既定 | 0.274 GB | 0.318 GB | 1.242 GB |
 | 131,072 · 公称上限 | 0.853 GB | 1.010 GB | 4.463 GB |
 
-ランタイム 0.3.19 の割り当て式から計算した KV だけの容量。[Apple 版の圧縮設定](https://huggingface.co/FermionResearch/Neutrino-2)では完成したブロックを圧縮する。NVIDIA 版は [BF16](glossary.ja.md#float) を使う。元の Inkling と同じ 1,048,576 トークンでの Neutrino-2 の動作は未検証だ。
+</details>
+
+既定は 32K、入力と応答を合わせた公称上限は 128K（131,072 トークン）。図は KV だけの計算値。[Apple 版の圧縮設定](https://huggingface.co/FermionResearch/Neutrino-2)では完成したブロックを圧縮する。NVIDIA 版は [BF16](glossary.ja.md#float) を使う。元の Inkling と同じ 1,048,576 トークンでの Neutrino-2 の動作は未検証だ。
 
 ## どこにビットを使うか
 
@@ -33,7 +40,9 @@ K3/V2 は Key の各成分に 3 ビット、Value に 2 ビットを使う。Key
 
 ![BF16 を基準とした Attention 出力の相対誤差](../figures/attention-ja.png)
 
-棒は BF16 に対する[出力の相対誤差](glossary.ja.md#error)。短いほどよい。紫が標準偏差 σ で割る既定設定。今回は √σ で割った方が 3 区間とも誤差が小さかった。長さの補正を外すと K と V 自体は元の値に近づいたのに、出力の誤差は **5.07% から 7.03%** に増えた。
+左は BF16 に対する[出力の相対誤差](glossary.ja.md#error)。短いほどよい。既定は標準偏差 σ で割るが、今回の 3 区間ではいずれも σ の平方根で割った方が誤差が小さかった。
+
+右は既定設定から長さの補正だけを外した比較。K と V の誤差は減ったが、出力の誤差は **5.07% から 7.03%** に増えた。
 
 一つの文書を連続する 3 区間に分け、第 0 層で K と V を同時に圧縮する処理を CPU で模擬した。Fermion-KV 内の補正だけを変えた実験で、等間隔量子化との精度差や長文の正答率は測っていない。[実験条件](kv.ja.md#probe) · [データ](../data/kv.json)
 

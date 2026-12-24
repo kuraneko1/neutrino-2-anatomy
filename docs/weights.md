@@ -69,13 +69,11 @@ Each physical layer stores `gu` with shape `[128, 2304, 2304]` and `dn` with sha
 
 ## From bits to values
 
-Take `t1` from the [window diagram](trellis.md). Its sixteen bits are `0110 1110 0010 1101`, or `0x6E2D` in hexadecimal. The [table builder](../tools/n2.py) mixes the bits to get `0xAF76`. This selects base row 886, a shift of two places and signs −, −, +, −.
+In the [window example](trellis.md), appending `1101` (hex D) to the retained bits of `t0` gives `t1`. The mixer turns `0x6E2D` into `0xAF76`, which selects base row 886. Follow the arrows back along the bottom row.
 
-```text
-[20, -9, 65, -54] → [65, -54, 20, -9] → [-65, 54, 20, 9]
-```
+![0x96E2 → 0x6E2D → 0xAF76 → row 886. Shift left by two, flip signs and divide by 36.](../figures/decode.png)
 
-Divide by 36 before applying the row scale and inverse rotation. The two windows share 12 input bits, yet their outputs need not be similar. The example uses illustrative bits and the actual expert table.
+The [decoder](../tools/n2.py) shifts the row left by two places, changes the signs of entries 1, 2 and 4, then divides by 36. The result is `[−65, 54, 20, 9] / 36` before row scaling and inverse rotation. The input bits are illustrative. The table is real.
 
 The [CPU check](../data/validation.txt) matched both expanded tables and ten layer-0 matrices exactly. It selected the last expert ID in each rate bucket for each projection. No GPU output was compared.
 

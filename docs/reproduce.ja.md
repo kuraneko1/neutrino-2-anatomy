@@ -98,7 +98,7 @@ diff -u data/weight_diff.txt scratch/weight_diff.txt
 
 ## 7. 任意の追加検証
 
-`python3 tools/figures.py` は保存済みの JSON と Matplotlib で図を再生成し、PNG を上書きする。日本語の描画には Noto Sans CJK JP が必要。
+`python3 tools/figures.py` は保存済みの JSON・CSV と Matplotlib で図を再生成し、PNG を上書きする。日本語の描画には Noto Sans CJK JP が必要。
 
 <details>
 <summary>カーネルを実行せずにバイナリを読む</summary>
