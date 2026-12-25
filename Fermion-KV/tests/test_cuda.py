@@ -1,6 +1,6 @@
-"""Compile the same CUDA header used by the patch and compare it with PyTorch."""
+"""Opt-in GPU regression test for the integrated CUDA headers and patched codec."""
 
-import ctypes
+import ctypes as ct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -9,97 +9,139 @@ import torch
 from fermion_kv import pack
 
 
-def main():
-    patch = Path(__file__).resolve().parents[1] / "llama.cpp.patch"
-    torch.manual_seed(4070)
-    with tempfile.TemporaryDirectory() as directory:
-        subprocess.run(
-            [
-                "git",
-                "apply",
-                "--include=ggml/include/fermion_kv.h",
-                "--include=ggml/src/ggml-cuda/fermion_kv.cuh",
-                str(patch),
-            ],
-            cwd=directory,
-            check=True,
-        )
-        path = Path(directory) / "test.cu"
-        path.write_text("""
-#include "fermion_kv.cuh"
-extern "C" int invoke(void *bank, const float *x, const int64_t *pos,half *view,
-                      int heads,int n,int dim,int bits,void *stream){
-    fermion_kv::Args a={(unsigned char *)bank,x,pos,view,heads,n,17};
-    fermion_kv::launch(a,1024,dim,bits,(cudaStream_t)stream);
+CAPACITY = 1024
+LAYER = 17
+WRAPPER = r"""
+#include "fermion_kv_attn.cuh"
+
+extern "C" size_t bank_bytes(int d, int heads, int capacity, int bits, int hold) {
+    return fermion_kv::bytes(d, heads, capacity, bits, hold);
+}
+
+extern "C" int expand(unsigned char * bank, const float * x, const int64_t * pos, half * view,
+                      int heads, int n, int rows, int streams, int d, int bits, int hold, int sqrt_whiten,
+                      cudaStream_t stream) {
+    const size_t stride = bank_bytes(d, heads, rows, bits, hold);
+    fermion_kv::Args a{bank, stride, x, pos, view, heads, n, rows, rows, streams, 17, hold, sqrt_whiten};
+    fermion_kv::launch(a, d, bits, stream);
     return cudaGetLastError();
 }
-""")
-        so = path.with_suffix(".so")
-        arch = "sm_%d%d" % torch.cuda.get_device_capability()
-        subprocess.run(
-            [
-                "nvcc",
-                "-std=c++17",
-                "--use_fast_math",
-                "-O3",
-                "--shared",
-                "-Xcompiler=-fPIC",
-                "-arch=" + arch,
-                "-I" + str(path.parent / "ggml/include"),
-                "-I" + str(path.parent / "ggml/src/ggml-cuda"),
-                str(path),
-                "-o",
-                str(so),
-            ],
-            check=True,
-        )
-        lib = ctypes.CDLL(str(so))
-        run = lib.invoke
-        run.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_int] * 4 + [ctypes.c_void_p]
-        run.restype = ctypes.c_int
-        for heads, d in [(3, 64), (8, 128), (1, 256)]:
-            for bits in [2, 3, 4]:
-                size = 16 + heads * (148 * d * 2 + 8 * (4 * d + 256 + 16 * d * bits))
-                bank = torch.zeros(size, device="cuda", dtype=torch.uint8)
-                view = torch.empty(1024, heads, d, device="cuda", dtype=torch.float16)
-                x = torch.randn(1024, heads, d, device="cuda")
-                pos = torch.zeros(1, device="cuda", dtype=torch.int64)
 
-                def step(start, end):
-                    pos.fill_(start)
-                    rc = run(
-                        bank.data_ptr(),
-                        x[start:].data_ptr(),
-                        pos.data_ptr(),
-                        view.data_ptr(),
-                        heads,
-                        end - start,
-                        d,
-                        bits,
-                        torch.cuda.current_stream().cuda_stream,
-                    )
-                    if rc:
-                        raise RuntimeError(rc)
-                    assert torch.equal(view[start:end], x[start:end].half())
-                    assert not view[end:].count_nonzero()
+extern "C" int fused(unsigned char * k, unsigned char * v, const float * q, const float * kc,
+                     const float * vc, const int64_t * pos, float * out, float * scratch,
+                     int heads, int n, int rows, int streams, int d, int bits, int hold, int sqw,
+                     int splits, cudaStream_t stream) {
+    const size_t stride = bank_bytes(d, heads, rows, bits, hold);
+    fermion_kv::append_and_attend(k, stride, v, stride, q, kc, vc, pos, out, scratch, nullptr,
+        heads, heads, n, rows, streams, d, bits, bits, 17, hold, splits, 1.f / sqrtf(float(d)), 0.f, sqw, stream);
+    return cudaGetLastError();
+}
+"""
 
-                # The last eight rows of this verification batch are rejected.
-                step(0, 139)
-                step(139, 148)
-                x[140:148].normal_()
-                step(140, 141)
-                step(141, 600)
-                step(600, 601)
-                ref = pack(x[4:516].transpose(0, 1).unsqueeze(0), bits, layer=17)
-                gold = ref.unpack()[0].transpose(0, 1)
-                delta = (view[4:516].float() - gold).norm() / gold.norm()
-                assert torch.isfinite(view).all() and float(delta) < 0.01
-                assert torch.equal(view[:4], x[:4].half())
-                assert torch.equal(view[516:601], x[516:601].half())
-                step(0, 15)
-                step(15, 16)
-                assert torch.equal(view[:16], x[:16].half())
-                print(heads, d, bits, float(delta))
+
+def build(directory):
+    patch = Path(__file__).resolve().parents[1] / "llama.cpp.patch"
+    subprocess.run([
+        "git", "apply",
+        "--include=ggml/include/fermion_kv.h",
+        "--include=ggml/src/ggml-cuda/fermion_kv.cuh",
+        "--include=ggml/src/ggml-cuda/fermion_kv_attn.cuh",
+        str(patch),
+    ], cwd=directory, check=True)
+    src = directory / "test.cu"
+    src.write_text(WRAPPER)
+    so = src.with_suffix(".so")
+    subprocess.run([
+        "nvcc", "-std=c++17", "--use_fast_math", "-O3", "--shared", "-Xcompiler=-fPIC",
+        "-arch=sm_%d%d" % torch.cuda.get_device_capability(),
+        "-I" + str(directory / "ggml/include"),
+        "-I" + str(directory / "ggml/src/ggml-cuda"), str(src), "-o", str(so),
+    ], check=True)
+    lib = ct.CDLL(str(so))
+    ptr, num = ct.c_void_p, ct.c_int
+    lib.bank_bytes.argtypes = [num] * 5
+    lib.bank_bytes.restype = ct.c_size_t
+    lib.expand.argtypes = [ptr] * 4 + [num] * 8 + [ptr]
+    lib.fused.argtypes = [ptr] * 8 + [num] * 9 + [ptr]
+    return lib
+
+
+def check_case(lib, pack, heads, d, bits, hold, sqw):
+    ns = 2
+    stride = lib.bank_bytes(d, heads, CAPACITY, bits, hold)
+    banks = torch.zeros(2, ns, stride, dtype=torch.uint8, device="cuda")
+    views = torch.empty(2, ns, CAPACITY, heads, d, dtype=torch.float16, device="cuda")
+    data = torch.randn(2, ns, CAPACITY, heads, d, device="cuda")
+    stream = torch.cuda.current_stream().cuda_stream
+
+    def step(start, n, splits=0):
+        pos = (torch.arange(ns, device="cuda", dtype=torch.int64)[:, None] * CAPACITY
+               + torch.arange(n, device="cuda", dtype=torch.int64)[None, :] + start).reshape(-1)
+        cur = data[:, :, start:start + n].contiguous()
+        args = (heads, n, CAPACITY, ns, d, bits, hold, sqw)
+        if splits:
+            shadow = banks.clone()
+            q = torch.randn(ns, n, heads, d, device="cuda")
+            out = torch.empty_like(q)
+            scratch = torch.empty(ns, n, heads, splits, d + 2, device="cuda")
+            tensors = (shadow[0], shadow[1], q, cur[0], cur[1], pos, out, scratch)
+            rc = lib.fused(*(t.data_ptr() for t in tensors), *args, splits, stream)
+            if rc:
+                raise RuntimeError(f"fused launch failed: {rc}")
+        for b, x, view in zip(banks, cur, views):
+            rc = lib.expand(b.data_ptr(), x.data_ptr(), pos.data_ptr(), view.data_ptr(), *args, stream)
+            if rc:
+                raise RuntimeError(f"materialize launch failed: {rc}")
+            if n:
+                torch.testing.assert_close(view[:, start:start + n], x.clamp(-65504, 65504).half(),
+                                           rtol=0, atol=0, equal_nan=True)
+                assert not view[:, start + n:].count_nonzero()
+        if splits:
+            assert torch.equal(banks, shadow)
+            for iq in range(n):
+                k, v = views[:, :, :start + iq + 1].float()
+                scores = torch.einsum("shd,sthd->sht", q[:, iq], k) / d**0.5
+                probs = scores.masked_fill(~scores.isfinite(), -torch.inf).softmax(-1)
+                gold = torch.einsum("sht,sthd->shd", probs.nan_to_num(), v)
+                torch.testing.assert_close(out[:, iq], gold, rtol=0.003, atol=0.001)
+
+    step(0, 0, 2)
+    assert not banks.count_nonzero()
+    boundary = 4 + 128 + hold
+    step(0, boundary - 1)
+    step(boundary - 1, 1, 1)
+    step(boundary - 2, 1, 2)
+    assert torch.equal(views[:, :, :boundary - 1], data[:, :, :boundary - 1].half())
+    step(boundary - 1, min(hold + 1, 16), 2)
+    step(boundary, 800 - boundary)
+    step(800, 1, 2)
+    stop = 4 + ((800 - 4 - hold) // 128) * 128
+    for x, view in zip(data, views):
+        ref = pack(x[:, 4:stop].transpose(1, 2), bits, layer=LAYER, alpha=0.5 if sqw else 1.0)
+        gold = ref.unpack().transpose(1, 2)
+        delta = (view[:, 4:stop].float() - gold).norm() / gold.norm()
+        assert torch.isfinite(view).all() and float(delta) < 0.01, delta
+    step(88, 2, 2)  # repair an evicted partial block
+    data[:, :, :400].sign_().mul_(65520)
+    step(0, 400)
+    step(400, 1)
+    assert torch.isfinite(views).all()
+    data[0, :, 0, :, 0] = torch.nan
+    step(0, 4, 2)
+    assert torch.isnan(views[0, :, 0, :, 0]).all()
+    print("PASS", heads, d, bits, hold, sqw)
+
+
+def main():
+    torch.manual_seed(4070)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        lib = build(directory)
+        for heads, d, hold in [(3, 64, 8), (8, 128, 64), (1, 256, 128)]:
+            for bits in (2, 3, 4):
+                for sqw in (0, 1):
+                    check_case(lib, pack, heads, d, bits, hold, sqw)
 
 
 if __name__ == "__main__":

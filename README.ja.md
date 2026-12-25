@@ -9,8 +9,8 @@
 
 Fermion-KV は Fermion Research の KV キャッシュ圧縮方式です。ここでは Neutrino-2 の独自解析と、他のモデルでも試せる **非公式の移植実装** を公開しています。モデルの重みや公式バイナリは含みません。
 
-## Qwen3-0.6B の実測
+## Qwen3-0.6B の実測（思考オン）
 
-[![思考オフでのKV容量と精度](Fermion-KV/results/qwen3-ja.png)](Fermion-KV/README.ja.md#results)
+[![Qwen3-0.6B 思考オン比較](Fermion-KV/results/thinking-ja.png)](Fermion-KV/README.ja.md#results)
 
-[思考オンの数学とPython](Fermion-KV/README.ja.md#thinking) · [測定条件とデータ](Fermion-KV/README.ja.md#results)
+[思考オンの詳細・32K窓PPL](Fermion-KV/README.ja.md#results) · [なぜ標準 Q4_0 だけ壊れるのか](Fermion-KV/README.ja.md#why-q4)

@@ -1,344 +1,289 @@
---- a/src/llama-kv-cache.cpp
-+++ b/src/llama-kv-cache.cpp
-@@ -1,4 +1,6 @@
- #include "llama-kv-cache.h"
-+#include "fermion_kv.h"
-+#include <cstdlib>
-
- #include "llama-impl.h"
- #include "llama-io.h"
-@@ -14,6 +16,19 @@
- #include <stdexcept>
- #include <unordered_map>
-
-+// Opt in once per process. The two digits are the key and value code widths.
-+static int fermion_kv_profile() {
-+    static const int bits = []() {
-+        const char * s = std::getenv("FERMION_KV");
-+        if (!s || !*s || !std::strcmp(s, "off")) return 0;
-+        if (std::strlen(s) != 2 || s[0] < '2' || s[0] > '4' || s[1] < '2' || s[1] > '4') {
-+            throw std::runtime_error("FERMION_KV expects two digits from 2 to 4, e.g. 32");
-+        }
-+        return (s[0]-'0')*10 + s[1]-'0';
-+    }();
-+    return bits;
+diff -ruN a/common/common.cpp b/common/common.cpp
+--- a/common/common.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/common/common.cpp	2026-12-26 06:10:34.494698903 +0900
+@@ -1255,6 +1255,7 @@
+     if (spec_mtp) {
+         cparams_dft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+     }
++    cparams_dft.is_draft = true;
+     cparams_dft.n_rs_seq = 0;
+ 
+     const common_fit_extra_model extra = {
+@@ -1455,7 +1456,7 @@
+ 
+     const llama_vocab * vocab = llama_model_get_vocab(model);
+ 
+-    if (params.ctx_shift && !llama_memory_can_shift(llama_get_memory(lctx))) {
++    if (params.ctx_shift && !common_memory_can_shift(lctx, params.speculative.draft.ctx_dft)) {
+         COM_WRN("%s", "KV cache shifting is not supported for this context, disabling KV cache shifting\n");
+         params.ctx_shift = false;
+     }
+@@ -1544,8 +1545,8 @@
+             common_batch_set_zero_state(batch, model, zeros);
+             llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+         }
+-        llama_memory_clear(llama_get_memory(lctx), true);
+         llama_synchronize(lctx);
++        llama_memory_clear(llama_get_memory(lctx), true);
+         llama_perf_context_reset(lctx);
+ 
+         // reset samplers to reset RNG state after warmup to the seeded state
+@@ -1627,8 +1628,8 @@
+     }
+ 
+ done:
+-    llama_memory_clear(mem, true);
+     llama_synchronize(ctx);
++    llama_memory_clear(mem, true);
+ 
+     return res;
+ }
+@@ -1650,6 +1651,11 @@
+     llama_memory_seq_add(mem, seq_id, p0, p1, delta);
+ }
+ 
++bool common_memory_can_shift(llama_context * ctx_tgt, llama_context * ctx_dft) {
++    return llama_memory_can_shift(llama_get_memory(ctx_tgt)) &&
++           (!ctx_dft || llama_memory_can_shift(llama_get_memory(ctx_dft)));
 +}
 +
- static bool ggml_is_power_of_2(int n) {
-     return (n & (n - 1)) == 0;
- }
-@@ -99,6 +114,13 @@
-         }
-     }
-
-+    const int profile = fermion_kv_profile();
-+    if (profile && (n_seq_max != 1 || n_stream != 1 || !offload || other || v_trans ||
-+            hparams.n_swa || type_k != GGML_TYPE_F16 || type_v != GGML_TYPE_F16 ||
-+            (model.arch != LLM_ARCH_LLAMA && model.arch != LLM_ARCH_QWEN2 && model.arch != LLM_ARCH_QWEN3))) {
-+        throw std::runtime_error("Fermion-KV requires Llama, Qwen2 or Qwen3 full attention, CUDA, -fa on -np 1 and default f16 KV");
-+    }
+ void common_memory::init(llama_context * ctx_tgt, llama_context * ctx_dft) {
+     this->ctx_tgt = ctx_tgt;
+     this->ctx_dft = ctx_dft;
+diff -ruN a/common/common.h b/common/common.h
+--- a/common/common.h	2026-11-20 16:51:41.000000000 +0900
++++ b/common/common.h	2026-12-26 05:58:14.157150625 +0900
+@@ -1092,6 +1092,8 @@
+ // note: clears the memory of the context
+ common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx);
+ 
++bool common_memory_can_shift(llama_context * ctx_tgt, llama_context * ctx_dft);
 +
-     const uint32_t n_layer = hparams.n_layer_all;
-
-     // define a comparator for the buft -> ctx map to ensure that the order is well-defined:
-@@ -230,8 +252,28 @@
-         const bool has_k = true;
-         const bool has_v = !is_mla;
-
--        ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_size, n_stream) : nullptr;
--        ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_size, n_stream) : nullptr;
-+        ggml_tensor * k;
-+        ggml_tensor * v;
-+        if (profile) {
-+            const int d = hparams.n_embd_head_k(il);
-+            const int h = hparams.n_head_kv(il);
-+            if (std::strncmp(dev_name, "CUDA", 4) || (d != 64 && d != 128 && d != 256) ||
-+                    h < 1 || h > 256 || uint32_t(d*h) != n_embd_k_gqa || uint32_t(d*h) != n_embd_v_gqa ||
-+                    kv_size % fermion_kv::block || kv_size > (1u << 20)) {
-+                throw std::runtime_error("Fermion-KV requires full CUDA offload, head dimension 64/128/256 and aligned context <= 1M");
-+            }
-+            auto bank = [&](int bits) {
-+                auto * t = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, fermion_kv::bytes(d,h,kv_size,bits));
-+                t->op_params[14] = bits;
-+                t->op_params[15] = fermion_kv::tag;
-+                return t;
-+            };
-+            k = bank(profile/10);
-+            v = bank(profile%10);
-+        } else {
-+            k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_size, n_stream) : nullptr;
-+            v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_size, n_stream) : nullptr;
-+        }
-
-         has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
-         has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
-@@ -240,8 +282,8 @@
-         std::vector<ggml_tensor *> v_stream;
-
-         for (uint32_t s = 0; s < n_stream; ++s) {
--            k_stream.push_back(has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, kv_size, k->nb[1], s*k->nb[2]) : nullptr);
--            v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_size, v->nb[1], s*v->nb[2]) : nullptr);
-+            k_stream.push_back(profile ? k : has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, kv_size, k->nb[1], s*k->nb[2]) : nullptr);
-+            v_stream.push_back(profile ? v : has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_size, v->nb[1], s*v->nb[2]) : nullptr);
-         }
-
-         map_layer_ids[il] = layers.size();
-@@ -249,6 +291,11 @@
-         layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
-     }
-
-+    if (profile) {
-+        LLAMA_LOG_INFO("Fermion-KV: K%d V%d, %zu layers, %.2f MiB persistent cache\n", profile/10, profile%10,
-+                       layers.size(), double(size_k_bytes() + size_v_bytes())/1048576.0);
-+    }
-+
-     if (reuse) {
-         LLAMA_LOG_DEBUG("%s: reusing layers:\n", __func__);
-
-@@ -1226,6 +1273,7 @@
- }
-
- bool llama_kv_cache::get_can_shift() const {
-+    if (fermion_kv_profile()) return false;
-     // Step35 uses per-layer RoPE dims; K-shift assumes a single global n_rot.
-     if (model.arch == LLM_ARCH_STEP35) {
-         return false;
-@@ -1411,6 +1459,8 @@
-
-     auto * k = layers[ikv].k;
-
-+    if (fermion_kv_profile()) return k;
-+
-     const uint64_t kv_size      = get_size();
-     const uint64_t n_embd_k_gqa = k->ne[0];
-
-@@ -1431,6 +1481,8 @@
-
-     auto * v = layers[ikv].v;
-
-+    if (fermion_kv_profile()) return v;
-+
-     const uint64_t kv_size      = get_size();
-     const uint64_t n_embd_v_gqa = v->ne[0];
-
-@@ -1624,6 +1676,19 @@
-     GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
-     int64_t * data = (int64_t *) dst->data;
-
-+    if (fermion_kv_profile()) {
-+        const auto * p = ubatch->pos;
-+        if (!p || !n_tokens || p[0] < 0 || uint64_t(p[0])+n_tokens > get_size() ||
-+                uint64_t(p[0])+n_tokens != v_cells[0].get_used()) {
-+            throw std::runtime_error("Fermion-KV requires a contiguous sequence starting at zero");
-+        }
-+        for (uint32_t i = 0; i < n_tokens; ++i) {
-+            if (p[i] != p[0]+int32_t(i) || sinfo.idxs[0][i] != uint32_t(p[i])) {
-+                throw std::runtime_error("Fermion-KV does not support gaps or reordered slots");
-+            }
-+        }
-+    }
-+
-     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
-         const int64_t offs = sinfo.strm[s]*get_size();
-
-@@ -2416,6 +2481,18 @@
- }
-
- void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t & cr) const {
-+    if (fermion_kv_profile()) {
-+        const uint32_t header[] = {fermion_kv::tag, uint32_t(fermion_kv_profile()), get_size(), uint32_t(layers.size())};
-+        io.write(header, sizeof(header));
-+        for (const auto & l : layers) {
-+            for (auto * t : {l.k, l.v}) {
-+                const uint64_t bytes = ggml_nbytes(t);
-+                io.write(&bytes, sizeof(bytes));
-+                io.write_tensor(t, 0, bytes);
-+            }
-+        }
-+        return;
-+    }
-     const auto & cells = v_cells[cr.strm];
-
-     const uint32_t v_trans = this->v_trans ? 1 : 0;
-@@ -2695,6 +2772,21 @@
- }
-
- bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo) {
-+    if (fermion_kv_profile()) {
-+        uint32_t header[4];
-+        io.read(header, sizeof(header));
-+        if (header[0] != fermion_kv::tag || header[1] != uint32_t(fermion_kv_profile()) ||
-+                header[2] != get_size() || header[3] != layers.size()) return false;
-+        for (const auto & l : layers) {
-+            for (auto * t : {l.k, l.v}) {
-+                uint64_t bytes;
-+                io.read(&bytes, sizeof(bytes));
-+                if (bytes != ggml_nbytes(t)) return false;
-+                io.read_tensor(t, 0, bytes);
-+            }
-+        }
-+        return true;
-+    }
-     auto & cells = v_cells[strm];
-
-     // batch the scatter reads per contiguous run of destination indices
-@@ -2901,6 +2993,8 @@
-
-     seq_rm(seq_id, -1, -1);
-
-+    if (fermion_kv_profile()) { clear(true); return; }
-+
-     // zero the K/V data of the failed restore attempt - the attention can still read the data of free cells
-     if (sinfo.empty() || sinfo.size() == 0) {
-         return;
---- a/src/llama-graph.cpp
-+++ b/src/llama-graph.cpp
-@@ -1,4 +1,5 @@
- #include "llama-graph.h"
-+#include "fermion_kv.h"
-
- #include "llama-impl.h"
- #include "llama-model.h"
-@@ -3512,7 +3513,24 @@
-     ggml_tensor * k;
-     ggml_tensor * v;
-
--    if (cparams.training) {
-+    if (mctx_cur->type_k() == GGML_TYPE_I8) {
-+        if (!cparams.flash_attn || cparams.training || !cparams.causal_attn) {
-+            throw std::runtime_error("Fermion-KV requires causal Flash Attention and one sequence");
-+        }
-+        // Materialize the current layer in graph scratch, preserving the normal mask and GQA path.
-+        auto expand = [&](ggml_tensor * bank, ggml_tensor * x) {
-+            GGML_ASSERT(bank->op_params[15] == fermion_kv::tag && x->type == GGML_TYPE_F32);
-+            ggml_tensor * args[] = {bank, ggml_is_contiguous(x) ? x : ggml_cont(ctx0, x), inp->get_k_idxs()};
-+            auto cpu = [](ggml_tensor *, int, int, void *) { GGML_ABORT("Fermion-KV requires CUDA"); };
-+            auto * out = ggml_custom_4d(ctx0, GGML_TYPE_F16, x->ne[0], x->ne[1], mctx_cur->get_n_kv(), 1, args, 3, cpu, 1, nullptr);
-+            out->op_params[13] = il;
-+            out->op_params[14] = bank->op_params[14];
-+            out->op_params[15] = fermion_kv::tag;
-+            return out;
-+        };
-+        k = expand(mctx_cur->get_k(ctx0, il), k_cur);
-+        v = expand(mctx_cur->get_v(ctx0, il), v_cur);
-+    } else if (cparams.training) {
-         GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
-
-         k = k_cur;
---- a/ggml/src/ggml-cuda/ggml-cuda.cu
-+++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2532,6 +2532,25 @@
-     return ggml_cuda_mmq_fusion_is_efficient(x_up->type, ggml_prec_get_src(up, 1), x_up->ne[1], ncols, nchannels, device);
- }
-
-+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-+#include "fermion_kv.cuh"
-+
-+static void ggml_cuda_fermion_kv(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-+    const int dim = dst->ne[0], heads = dst->ne[1], rows = dst->ne[2];
-+    const int bits = dst->op_params[14];
-+    auto * bank = dst->src[0];
-+    auto * x = dst->src[1];
-+    auto * ids = dst->src[2];
-+    GGML_ASSERT(dst->type == GGML_TYPE_F16 && dst->op_params[15] == fermion_kv::tag);
-+    GGML_ASSERT(x->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I64 && ggml_is_contiguous(x));
-+    GGML_ASSERT(x->ne[0] == dim && x->ne[1] == heads && x->ne[2] == ids->ne[0] && x->ne[2] <= rows);
-+    GGML_ASSERT(rows % 4 == 0 && ggml_nbytes(bank) >= fermion_kv::bytes(dim,heads,rows,bits));
-+    fermion_kv::Args a = {(unsigned char *)bank->data, (const float *)x->data, (const int64_t *)ids->data,
-+                      (half *)dst->data, heads, int(x->ne[2]), dst->op_params[13]};
-+    fermion_kv::launch(a, rows, dim, bits, ctx.stream());
-+}
-+#endif
-+
- static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-     GGML_TENSOR_BINARY_OP_LOCALS
-
-@@ -3003,6 +3022,11 @@
-         case GGML_OP_MUL_MAT:
-             ggml_cuda_mul_mat(ctx, dst->src[0], dst->src[1], dst);
-             break;
-+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-+        case GGML_OP_CUSTOM:
-+            ggml_cuda_fermion_kv(ctx, dst);
-+            break;
-+#endif
-         case GGML_OP_MUL_MAT_ID:
-             ggml_cuda_mul_mat_id(ctx, dst);
-             break;
-@@ -6398,6 +6422,10 @@
-                 default:
-                     return false;
-             }
-+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-+        case GGML_OP_CUSTOM:
-+            return op->op_params[15] == fermion_kv::tag;
-+#endif
-         case GGML_OP_MUL_MAT:
-         case GGML_OP_MUL_MAT_ID:
-             {
-diff --git a/ggml/include/fermion_kv.h b/ggml/include/fermion_kv.h
-new file mode 100644
---- /dev/null
-+++ b/ggml/include/fermion_kv.h
-@@ -0,0 +1,18 @@
+ struct common_memory {
+     llama_context * ctx_tgt = nullptr;
+     llama_context * ctx_dft = nullptr;
+diff -ruN a/common/speculative.cpp b/common/speculative.cpp
+--- a/common/speculative.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/common/speculative.cpp	2026-12-26 05:58:14.155762596 +0900
+@@ -3121,6 +3121,7 @@
+     // note: for small models maybe we can set this to the maximum possible draft from all speculative types
+     //       the extra memory for small models is likely negligible?
+     cparams.n_rs_seq  = 0;
++    cparams.is_draft  = true;
+     cparams.ctx_other = ctx_tgt;
+ 
+     std::string model_path;
+diff -ruN a/ggml/include/fermion_kv.h b/ggml/include/fermion_kv.h
+--- a/ggml/include/fermion_kv.h	1970-01-01 09:00:00.000000000 +0900
++++ b/ggml/include/fermion_kv.h	2026-12-26 06:01:47.962145073 +0900
+@@ -0,0 +1,146 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
++
 +#include <cstddef>
 +#include <cstdint>
 +
-+namespace fermion_kv {
-+constexpr int block = 128;
-+constexpr int prefix = 4;
-+constexpr int hold = 8;
-+constexpr int tail = block + 2 * hold;
-+constexpr int tag = 0x4b565031;
++#if defined(__CUDACC__)
++#define FERMION_KV_HD __host__ __device__
++#else
++#define FERMION_KV_HD
++#endif
 +
-+inline size_t bytes(int dim, int heads, int capacity, int bits) {
-+    size_t raw = size_t(prefix + tail) * heads * dim * 2;
-+    size_t stride = 4 * dim + 2 * block + (block * dim * bits) / 8;
-+    return 16 + raw + size_t(capacity / block) * heads * stride;
++namespace fermion_kv {
++
++constexpr int block        = 128;
++constexpr int prefix       = 4;
++constexpr int default_hold = 64;
++constexpr int min_hold     = 8;
++constexpr int max_hold     = 128;
++constexpr int hold         = default_hold;
++
++FERMION_KV_HD inline constexpr int tail_size(int hold_val = default_hold) {
++    return block + 2 * hold_val;
 +}
++
++constexpr int tail = tail_size(default_hold);
++
++// Custom op tags stored in ggml_tensor::op_params[15].
++constexpr int tag      = 0x4b565031; // 'KVP1' - bank update / materialize
++constexpr int attn_tag = 0x4b564131; // 'KVA1' - fused decode attention
++
++// Header::flags bits.
++constexpr int32_t flag_sqrt_whiten = 1 << 0; // alpha = 0.5 (sqrt(sigma)) whitening
++
++// 16-byte persistent header at offset 0 of every per-stream Fermion-KV byte bank.
++// Maintains exact invariants across appends, resets, short rollbacks, and
++// arbitrary-length or chained rollbacks without double-quantizing intact blocks.
++//
++// Invariants after every step:
++//   - Prefix [0, min(end, prefix)) is exact FP16 in raw[0..prefix-1].
++//   - Sealed blocks [0, n_sealed) cover [prefix, prefix + n_sealed * block).
++//   - Raw ring buffer holds valid FP16 rows for all t in [raw_lo, end), where
++//     raw_lo = max(prefix, end - tail_size(hold)) <= prefix + n_sealed * block.
++struct alignas(16) Header {
++    int32_t end;      // current valid sequence length in tokens (0 when empty/cleared)
++    int32_t raw_lo;   // lowest t >= prefix whose FP16 row in raw[] is intact
++    int32_t n_sealed; // number of valid sealed blocks [0, n_sealed) in meta[]
++    int32_t flags;    // bitmask of flag_*
++};
++
++static_assert(sizeof(Header) == 16, "fermion_kv::Header must be 16 bytes");
++
++FERMION_KV_HD inline int sealed_blocks(int end, int hold_val = default_hold) {
++    const int rem = end - prefix - hold_val;
++    return rem > 0 ? rem / block : 0;
++}
++
++// Roll back tentative seals only when all of their raw rows survived.
++FERMION_KV_HD inline int logical_sealed(Header h, int end, int hold_val) {
++    const int complete = end > prefix ? (end - prefix) / block : 0;
++    const int intact = h.n_sealed < complete ? h.n_sealed : complete;
++    const int evicted = h.raw_lo > prefix ? (h.raw_lo - prefix + block - 1) / block : 0;
++    const int due = sealed_blocks(end, hold_val);
++    const int needed = evicted > due ? evicted : due;
++    return intact < needed ? intact : needed;
++}
++
++FERMION_KV_HD inline int raw_slot(int t, int tail_val) {
++    return t < prefix ? t : prefix + (t - prefix) % tail_val;
++}
++
++// Minimum number of sealed blocks needed to cover [prefix, cells).
++// Used by compact state serialization so a snapshot taken right after tail
++// truncation still preserves every sealed block needed to reconstruct [0, cells).
++inline size_t blocks_for_cells(size_t cells) {
++    return cells > size_t(prefix) ? (cells - size_t(prefix) + size_t(block) - 1) / size_t(block) : 0;
++}
++
++// Persistent byte size of one stream's K or V bank holding `n_blocks` sealed blocks.
++// Each stream starts on a 16-byte boundary.
++inline size_t bytes_for_blocks(int dim, int heads, size_t n_blocks, int bits, int hold_val = default_hold) {
++    const size_t raw    = size_t(prefix + tail_size(hold_val)) * size_t(heads) * size_t(dim) * 2;
++    const size_t stride = size_t(4) * size_t(dim)
++                        + size_t(2) * size_t(block)
++                        + (size_t(block) * size_t(dim) * size_t(bits)) / 8;
++    const size_t total  = sizeof(Header) + raw + n_blocks * size_t(heads) * stride;
++    return (total + 15u) & ~size_t(15u);
++}
++
++// Total persistent byte size of one stream's K or V bank for `capacity` tokens.
++inline size_t bytes(int dim, int heads, int capacity, int bits, int hold_val = default_hold) {
++    const size_t n_blocks = capacity > 0 ? size_t(capacity / block) : 0;
++    return bytes_for_blocks(dim, heads, n_blocks, bits, hold_val);
++}
++
++// Compact persistent byte size for serializing a contiguous prefix of `cells` tokens.
++inline size_t bytes_for_cells(int dim, int heads, size_t cells, int bits, int hold_val = default_hold) {
++    return bytes_for_blocks(dim, heads, blocks_for_cells(cells), bits, hold_val);
++}
++
++// Truncation can leave a partial block whose first rows have already left the ring.
++// Preserve that block until the first append repairs those rows.
++inline Header snapshot_header(Header h, int cells, int hold_val) {
++    const int limit = cells < prefix ? prefix : cells;
++    const int lo = h.raw_lo < limit ? h.raw_lo : limit;
++    const int evicted = int(blocks_for_cells(lo));
++    const int due = sealed_blocks(cells, hold_val);
++    return { cells, lo, evicted > due ? evicted : due, h.flags };
++}
++
++inline bool valid_snapshot(Header h, int cells, int hold_val, int flags) {
++    return h.end == cells && h.flags == flags &&
++           h.raw_lo >= prefix && h.raw_lo >= cells - tail_size(hold_val) &&
++           h.raw_lo <= (cells < prefix ? prefix : cells) &&
++           h.n_sealed == snapshot_header(h, cells, hold_val).n_sealed;
++}
++
++// Emit maximal runs of live and unused raw slots in physical ring order.
++template <typename F>
++inline void snapshot_raw_ranges(Header h, int hold_val, F emit) {
++    const int tail_val = tail_size(hold_val);
++    const int first = raw_slot(h.raw_lo, tail_val);
++    int begin = 0;
++    bool live = h.end > 0;
++    for (int i = 0; i < prefix + tail_val; ++i) {
++        const bool used = i < prefix ? i < h.end :
++                (i - first + tail_val) % tail_val < h.end - h.raw_lo;
++        if (used != live) {
++            emit(begin, i - begin, live);
++            begin = i;
++            live = used;
++        }
++    }
++    emit(begin, prefix + tail_val - begin, live);
++}
++
++// Scratch workspace size (in bytes) for split-K fused attention when n_splits > 1.
++// Layout per (total_q_idx, hq, split): [m, l, o[0..dim-1]] in float32.
++inline size_t attn_split_bytes(int n_q_total, int n_head_q, int dim, int n_splits) {
++    if (n_splits <= 1) {
++        return 0;
++    }
++    return size_t(n_q_total) * size_t(n_head_q) * size_t(n_splits) * size_t(dim + 2) * sizeof(float);
++}
++
 +} // namespace fermion_kv
-diff --git a/ggml/src/ggml-cuda/fermion_kv.cuh b/ggml/src/ggml-cuda/fermion_kv.cuh
-new file mode 100644
---- /dev/null
-+++ b/ggml/src/ggml-cuda/fermion_kv.cuh
-@@ -0,0 +1,238 @@
+diff -ruN a/ggml/src/ggml-cuda/fermion_kv.cuh b/ggml/src/ggml-cuda/fermion_kv.cuh
+--- a/ggml/src/ggml-cuda/fermion_kv.cuh	1970-01-01 09:00:00.000000000 +0900
++++ b/ggml/src/ggml-cuda/fermion_kv.cuh	2026-12-26 06:02:40.124531020 +0900
+@@ -0,0 +1,647 @@
 +// SPDX-License-Identifier: MIT
-+// Dense attention input is transient. The only persistent state is the byte bank.
++// Dense attention input is transient. The only persistent state is the per-stream byte bank.
++//
++// Provides both:
++//   1. launch(Args, dim, bits, stream): materialize + seal + retain + set_end
++//      (for prefill or callers expecting a dense FP16 view, supporting multi-stream).
++//   2. append_direct(Args, dim, bits, stream): update the persistent byte bank(s)
++//      directly from Args::current with ZERO full-KV FP16 view allocation, designed
++//      to pair with fermion_kv_attn.cuh for fused decode attention.
 +#pragma once
++
 +#include "fermion_kv.h"
 +#include <cstdlib>
 +#include <cuda_fp16.h>
 +#include <cuda_runtime.h>
 +
 +namespace fermion_kv {
++
 +struct Args {
 +    unsigned char * bank;
-+    const float * current;
++    size_t          bank_nb;         // byte stride between consecutive stream banks
++    const float *   current;
 +    const int64_t * pos;
-+    half * view;
-+    int heads, n, layer;
++    half *          view;            // required for launch(), ignored by append_direct()
++    int             heads;
++    int             n;               // tokens per stream (n_tps)
++    int             rows;            // materialized rows per stream (used by launch())
++    int             kv_size;         // per-stream capacity for pos % kv_size
++    int             n_streams;       // number of active streams (>= 1)
++    int             layer;
++    int             hold;            // hold window [min_hold .. max_hold]
++    int             use_sqrt_whiten; // 0: alpha=1.0 (default), 1: alpha=0.5 (sqrt(sigma))
 +};
-+constexpr unsigned mask = 0xffffffffu;
-+static __device__ float sign(int layer, int head, int d, int width) {
++
++constexpr unsigned full_mask = 0xffffffffu;
++
++static __device__ __forceinline__ float sign(int layer, int head, int d, int width) {
 +    unsigned seed = (unsigned(layer) * 0x9e3779b9u) ^ 0x51a7c3u;
-+    unsigned x = seed * 0x9e3779b1u ^ unsigned(head) * 0x85ebca77u ^ unsigned(d / width) * 0xc2b2ae3du;
-+    x = (x ^ (x >> 16)) * 2146121005u;
-+    x = (x ^ (x >> 15)) * 2221713035u;
++    unsigned x    = (seed * 0x9e3779b1u) ^ (unsigned(head) * 0x85ebca77u) ^ (unsigned(d / width) * 0xc2b2ae3du);
++    x             = (x ^ (x >> 16)) * 2146121005u;
++    x             = (x ^ (x >> 15)) * 2221713035u;
 +    x ^= x >> 16;
-+    return (x >> (d % width)) & 1 ? -1.f : 1.f;
++    return ((x >> (d % width)) & 1u) ? -1.f : 1.f;
 +}
 +
-+// One warp handles one vector. The first stages operate on each lane's local coordinates.
-+template <int W> static __device__ void hadamard(float (&x)[W]) {
++// One warp handles one vector of length D = 32 * W.
++// First log2(W) stages operate on each lane's W local coordinates; remaining 5 stages
++// use warp XOR shuffles across the 32 lanes.
++template <int W> static __device__ __forceinline__ void hadamard(float (&x)[W]) {
 +#pragma unroll
 +    for (int bit = 1; bit < W; bit *= 2) {
 +#pragma unroll
 +        for (int i = 0; i < W; ++i) {
 +            if (!(i & bit)) {
-+                float u = x[i], v = x[i + bit];
-+                x[i] = u + v;
++                float u    = x[i];
++                float v    = x[i + bit];
++                x[i]       = u + v;
 +                x[i + bit] = u - v;
 +            }
 +        }
@@ -347,184 +292,364 @@ new file mode 100644
 +    for (int bit = 1; bit < 32; bit *= 2) {
 +#pragma unroll
 +        for (int i = 0; i < W; ++i) {
-+            float y = __shfl_xor_sync(mask, x[i], bit);
-+            x[i] = y + ((threadIdx.x & bit) ? -x[i] : x[i]);
++            float y = __shfl_xor_sync(full_mask, x[i], bit);
++            x[i]    = y + ((threadIdx.x & bit) ? -x[i] : x[i]);
 +        }
 +    }
++    const float inv_sqrt_d = rsqrtf(32.f * float(W));
 +#pragma unroll
-+    for (int i = 0; i < W; ++i)
-+        x[i] *= rsqrtf(32.f * W);
-+}
-+template <int W> static __device__ float rms(float (&x)[W]) {
-+    float sum = 0;
-+#pragma unroll
-+    for (int i = 0; i < W; i++)
-+        sum += x[i] * x[i];
-+#pragma unroll
-+    for (int i = 16; i; i /= 2)
-+        sum += __shfl_xor_sync(mask, sum, i);
-+    return sqrtf(sum / (32 * W) + 1.e-12f);
-+}
-+// Positive half of the symmetric quantizers documented in docs/kv.md.
-+static __constant__ float values[3][8] = {{.4521484375f, 1.5048828125f},
-+                                          {.24365234375f, .75146484375f, 1.333984375f, 2.12890625f},
-+                                          {.125244140625f, .379150390625f, .64306640625f, .92431640625f, 1.2333984375f,
-+                                           1.58984375f, 2.033203125f, 2.677734375f}};
-+static __constant__ float cuts[3][7] = {
-+    {.97832f}, {.497485f, 1.04274f, 1.731665f}, {.252175f, .511155f, .78378f, 1.07904f, 1.411755f, 1.81107f, 2.3549f}};
-+template <int N> static __device__ int encode(float v) {
-+    constexpr int h = 1 << (N - 1);
-+    int c = 0;
-+#pragma unroll
-+    for (int i = 0; i < h - 1; ++i)
-+        c += v < 0 ? -v > cuts[N - 2][i] : v >= cuts[N - 2][i];
-+    return v < 0 ? h - 1 - c : h + c;
-+}
-+template <int N> static __device__ float code(int c) {
-+    constexpr int h = 1 << (N - 1);
-+    return c < h ? -values[N - 2][h - 1 - c] : values[N - 2][c - h];
-+}
-+static __device__ int sealed(int end) {
-+    return max(0, end - prefix - hold) / block;
-+}
-+static __device__ int slot(int t) {
-+    return t < prefix ? t : prefix + (t - prefix) % tail;
-+}
-+template <int D, int N> static __device__ half * meta(Args a, int b, int h) {
-+    constexpr int stride = 2 * D + block + block * D * N / 16;
-+    return (half *)(a.bank + 16) + size_t(prefix + tail) * a.heads * D + (size_t(b) * a.heads + h) * stride;
++    for (int i = 0; i < W; ++i) {
++        x[i] *= inv_sqrt_d;
++    }
 +}
 +
-+// Reconstruct only the current layer. Newly appended rows enter attention at FP16.
-+// If a long suffix was dropped, recover the surviving partial block from packed storage.
++template <int W> static __device__ __forceinline__ float rms(float (&x)[W]) {
++    float sum = 0.f;
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        sum += x[i] * x[i];
++    }
++#pragma unroll
++    for (int i = 16; i > 0; i >>= 1) {
++        sum += __shfl_xor_sync(full_mask, sum, i);
++    }
++    return sqrtf(sum / float(32 * W) + 1.e-12f);
++}
++
++// Full signed reconstruction tables (matching Neutrino-2 / docs/kv.md) for branchless lookup.
++static __constant__ float full_values[3][16] = {
++    {
++        -1.5048828125f, -0.4521484375f, 0.4521484375f, 1.5048828125f,
++        0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f,
++    },
++    {
++        -2.12890625f, -1.333984375f, -0.75146484375f, -0.24365234375f,
++         0.24365234375f, 0.75146484375f, 1.333984375f, 2.12890625f,
++        0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f,
++    },
++    {
++        -2.677734375f, -2.033203125f, -1.58984375f, -1.2333984375f,
++        -0.92431640625f, -0.64306640625f, -0.379150390625f, -0.125244140625f,
++         0.125244140625f, 0.379150390625f, 0.64306640625f, 0.92431640625f,
++         1.2333984375f, 1.58984375f, 2.033203125f, 2.677734375f,
++    },
++};
++
++static __constant__ float cuts[3][7] = {
++    { 0.97832f },
++    { 0.497485f, 1.04274f, 1.731665f },
++    { 0.252175f, 0.511155f, 0.78378f, 1.07904f, 1.411755f, 1.81107f, 2.3549f },
++};
++
++template <int N> static __device__ __forceinline__ int encode(float v) {
++    constexpr int h = 1 << (N - 1);
++    if (isnan(v)) {
++        return 2 * h - 1; // torch.bucketize(right=True)
++    }
++    int c = 0;
++#pragma unroll
++    for (int i = 0; i < h - 1; ++i) {
++        c += v < 0.f ? (-v > cuts[N - 2][i]) : (v >= cuts[N - 2][i]);
++    }
++    return v < 0.f ? (h - 1 - c) : (h + c);
++}
++
++template <int N> static __device__ __forceinline__ float code(int c) {
++    return full_values[N - 2][c];
++}
++
++// Ordered comparisons saturate infinities and leave NaNs unchanged, like torch.clamp.
++static __device__ __forceinline__ half fp16(float x) {
++    return __float2half(x < -65504.f ? -65504.f : x > 65504.f ? 65504.f : x);
++}
++
++static __device__ __forceinline__ Header read_header_for_start(const unsigned char * bank_s, int start) {
++    if (start == 0) {
++        // Explicit reset: never read uninitialized or stale header fields.
++        return Header{ 0, prefix, 0, 0 };
++    }
++    const Header * h = reinterpret_cast<const Header *>(bank_s);
++    Header out       = *h;
++    // Defensive clamps in case of externally zeroed banks.
++    if (out.raw_lo < prefix) {
++        out.raw_lo = prefix;
++    }
++    if (out.n_sealed < 0) {
++        out.n_sealed = 0;
++    }
++    return out;
++}
++
++template <int D, int N>
++static __device__ __forceinline__ half * meta_ptr(unsigned char * bank_s, int heads, int b, int h, int tail_val) {
++    constexpr int stride = 2 * D + block + (block * D * N) / 16;
++    return reinterpret_cast<half *>(bank_s + sizeof(Header))
++         + size_t(prefix + tail_val) * size_t(heads) * size_t(D)
++         + (size_t(b) * size_t(heads) + size_t(h)) * size_t(stride);
++}
++
++template <int D, int N>
++static __device__ __forceinline__ const half * meta_cptr(
++        const unsigned char * bank_s, int heads, int b, int h, int tail_val) {
++    constexpr int stride = 2 * D + block + (block * D * N) / 16;
++    return reinterpret_cast<const half *>(bank_s + sizeof(Header))
++         + size_t(prefix + tail_val) * size_t(heads) * size_t(D)
++         + (size_t(b) * size_t(heads) + size_t(h)) * size_t(stride);
++}
++
++// Decode a single token row `t` (t >= prefix) from sealed block `b = (t - prefix) / block`
++// into registers `out_f[W]` for the calling warp (lane l owns coordinates l*W .. l*W + W - 1).
++template <int D, int N>
++static __device__ __forceinline__ void decode_sealed_row(
++        const unsigned char * bank_s, int heads, int layer, int h, int t, int l, int tail_val,
++        float (&out_f)[D / 32]) {
++    constexpr int    W     = D / 32;
++    const int        b     = (t - prefix) / block;
++    const int        j     = (t - prefix) % block;
++    const half *     m     = meta_cptr<D, N>(bank_s, heads, b, h, tail_val);
++    const unsigned * words = reinterpret_cast<const unsigned *>(m + 2 * D + block) + j * W * N;
++    float x[W];
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        int c = 0;
++#pragma unroll
++        for (int bit = 0; bit < N; ++bit) {
++            c |= ((words[i * N + bit] >> l) & 1u) << bit;
++        }
++        x[i] = code<N>(c);
++    }
++    hadamard<W>(x);
++    const float gain = __half2float(m[2 * D + j]);
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        const int   k = l * W + i;
++        const float z = x[i] * gain * sign(layer, h, k, W);
++        out_f[i]      = __half2float(m[k]) + __half2float(m[k + D]) * z;
++    }
++}
++
++// Compute FP16-safe column scale s = max(h(min(sigma^alpha, 65504)), 1e-4)
++// matching Neutrino-2 spec:
++//   sigma = max(sqrt(var + 1e-8), 1e-4)
++//   s     = max(h(sigma^alpha), 1e-4)
++// Rounding 1e-4f to FP16 gives 0x068e = 1.0001659e-4 > 1e-4, so the stored
++// half and its float value both strictly satisfy s >= 1e-4 and match on read.
++static __device__ __forceinline__ half compute_scale_half(float var_mean, int use_sqrt_whiten) {
++    const float sigma = sqrtf(var_mean + 1.e-8f);
++    const float scale = sigma < 1.e-4f ? 1.e-4f : sigma;
++    return fp16(use_sqrt_whiten ? sqrtf(scale) : scale);
++}
++
++// ============================================================================
++// Path 1: Materializing update (launch) - multi-stream dense FP16 view
++// ============================================================================
++
++// Reconstruct [0, a.rows) into a.view across all active streams. Newly appended
++// [start, start + n) enter at FP16. Intact sealed blocks come from compressed storage;
++// surviving unsealed rows come from raw[] if intact (t >= prev_raw_lo) or are
++// recovered from their old sealed block otherwise.
 +template <int D, int N> static __global__ void materialize(Args a) {
 +    constexpr int W = D / 32;
-+    int start = int(a.pos[0]), t = blockIdx.x * 4 + threadIdx.x / 32, h = blockIdx.y, l = threadIdx.x % 32;
-+    int old = *(const int *)a.bank;
-+    int stop = prefix + block * sealed(old > start + hold ? old : start);
-+    int d = h * D + l * W;
-+    size_t pitch = a.heads * D;
-+    half * out = a.view + t * pitch + d;
++    const int     t = int(blockIdx.x) * 4 + int(threadIdx.x) / 32;
++    if (t >= a.rows) {
++        return;
++    }
++    const int             s      = int(blockIdx.z);
++    const unsigned char * bank_s = a.bank + size_t(s) * a.bank_nb;
++    const int             start  = int(a.pos[size_t(s) * a.n] % a.kv_size);
++    const int             h      = int(blockIdx.y);
++    const int             l      = int(threadIdx.x) % 32;
++    const int             tail_v = tail_size(a.hold);
++    const Header          hdr    = read_header_for_start(bank_s, start);
++
++    const int intact_sealed = logical_sealed(hdr, start, a.hold);
++    // Tokens in [prefix, stop) come from sealed storage; [stop, start) come from raw[].
++    const int stop = max(prefix + block * intact_sealed, hdr.raw_lo);
++
++    const int     d      = h * D + l * W;
++    const size_t  pitch  = size_t(a.heads) * size_t(D);
++    const float * cur_s  = a.current + size_t(s) * size_t(a.n) * pitch;
++    half *        view_s = a.view + size_t(s) * size_t(a.rows) * pitch;
++    half *        out    = view_s + size_t(t) * pitch + d;
++
 +    if (t >= start + a.n) {
 +#pragma unroll
-+        for (int i = 0; i < W; ++i)
++        for (int i = 0; i < W; ++i) {
 +            out[i] = __float2half(0.f);
-+    } else if (t >= start) {
-+#pragma unroll
-+        for (int i = 0; i < W; ++i)
-+            out[i] = __float2half(a.current[(t - start) * pitch + d + i]);
-+    } else if (t < prefix || t >= stop) {
-+        const half * raw = (const half *)(a.bank + 16) + slot(t) * pitch + d;
-+#pragma unroll
-+        for (int i = 0; i < W; ++i)
-+            out[i] = raw[i];
-+    } else {
-+        int j = (t - prefix) % block;
-+        const half * m = meta<D, N>(a, (t - prefix) / block, h);
-+        const unsigned * words = (const unsigned *)(m + 2 * D + block) + j * W * N;
-+        float x[W];
-+#pragma unroll
-+        for (int i = 0; i < W; ++i) {
-+            int c = 0;
-+#pragma unroll
-+            for (int bit = 0; bit < N; ++bit)
-+                c |= ((words[i * N + bit] >> l) & 1) << bit;
-+            x[i] = code<N>(c);
 +        }
-+        hadamard(x);
-+        float gain = __half2float(m[2 * D + j]);
++    } else if (t >= start) {
++        const float * cur = cur_s + size_t(t - start) * pitch + d;
 +#pragma unroll
 +        for (int i = 0; i < W; ++i) {
-+            int k = l * W + i;
-+            float z = x[i] * gain * sign(a.layer, h, k, W);
-+            out[i] = __float2half(__half2float(m[k]) + __half2float(m[k + D]) * z);
++            out[i] = fp16(cur[i]);
++        }
++    } else if (t < prefix || t >= stop) {
++        const half * raw = reinterpret_cast<const half *>(bank_s + sizeof(Header))
++                         + size_t(raw_slot(t, tail_v)) * pitch + d;
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            out[i] = raw[i];
++        }
++    } else {
++        float val[W];
++        decode_sealed_row<D, N>(bank_s, a.heads, a.layer, h, t, l, tail_v, val);
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            out[i] = fp16(val[i]);
 +        }
 +    }
 +}
++
++// Seal all newly completed blocks b in [intact_sealed, sealed(start + a.n, hold)) from a.view.
++// Grid-stride loop ensures completeness even if b_end - b_begin > gridDim.x.
 +template <int D, int N> static __global__ void seal(Args a) {
-+    constexpr int W = D / 32;
-+    int start = int(a.pos[0]), b = sealed(start) + int(blockIdx.x);
-+    if (b >= sealed(start + a.n))
++    constexpr int W      = D / 32;
++    const int     s      = int(blockIdx.z);
++    unsigned char * bank_s = a.bank + size_t(s) * a.bank_nb;
++    const int     start  = int(a.pos[size_t(s) * a.n] % a.kv_size);
++    const int     end    = start + a.n;
++    const int     tail_v = tail_size(a.hold);
++    const Header  hdr    = read_header_for_start(bank_s, start);
++
++    const int b_begin = logical_sealed(hdr, start, a.hold);
++    const int b_end   = sealed_blocks(end, a.hold);
++    if (b_begin >= b_end) {
 +        return;
-+    int h = blockIdx.y, l = threadIdx.x % 32;
-+    half * m = meta<D, N>(a, b, h);
-+    unsigned * words = (unsigned *)(m + 2 * D + block);
-+    size_t pitch = a.heads * D;
-+    const half * in = a.view + (prefix + b * block) * pitch + h * D;
-+    __shared__ float mu[D], sd[D];
-+    for (int k = threadIdx.x; k < D; k += blockDim.x) {
-+        float s = 0, ss = 0;
-+        for (int t = 0; t < block; ++t) {
-+            float x = __half2float(in[t * pitch + k]);
-+            s += x;
-+            ss += x * x;
-+        }
-+        float mean = __half2float(__float2half(s / block));
-+        float stddev = sqrtf(fmaxf(0.f, ss / block - mean * mean) + 1.e-8f);
-+        m[k] = __float2half(mean);
-+        m[D + k] = __float2half(stddev);
-+        mu[k] = mean;
-+        sd[k] = __half2float(m[D + k]);
 +    }
-+    __syncthreads();
-+    for (int t = threadIdx.x / 32; t < block; t += 4) {
-+        float x[W];
-+#pragma unroll
-+        for (int i = 0; i < W; ++i) {
-+            int k = l * W + i;
-+            x[i] = (__half2float(in[t * pitch + k]) - mu[k]) / sd[k];
++
++    const int    h      = int(blockIdx.y);
++    const int    l      = int(threadIdx.x) % 32;
++    const size_t pitch  = size_t(a.heads) * size_t(D);
++    const half * view_s = a.view + size_t(s) * size_t(a.rows) * pitch;
++    __shared__ float mu[D], sd[D];
++
++    for (int b = b_begin + int(blockIdx.x); b < b_end; b += int(gridDim.x)) {
++        half *       m     = meta_ptr<D, N>(bank_s, a.heads, b, h, tail_v);
++        unsigned *   words = reinterpret_cast<unsigned *>(m + 2 * D + block);
++        const half * in    = view_s + size_t(prefix + b * block) * pitch + size_t(h) * size_t(D);
++
++        // Two-pass column statistics around FP16-rounded mean mu:
++        // avoids catastrophic cancellation on large-DC-bias channels and bounds rms(z).
++        for (int k = int(threadIdx.x); k < D; k += int(blockDim.x)) {
++            float sum = 0.f;
++            for (int t = 0; t < block; ++t) {
++                sum += __half2float(in[size_t(t) * pitch + k]);
++            }
++            const half  mean_h = fp16(sum / float(block));
++            const float mean   = __half2float(mean_h);
++
++            float var = 0.f;
++            for (int t = 0; t < block; ++t) {
++                const float diff = __half2float(in[size_t(t) * pitch + k]) - mean;
++                var += diff * diff;
++            }
++            const half scale_h = compute_scale_half(var / float(block), a.use_sqrt_whiten);
++            m[k]               = mean_h;
++            m[D + k]           = scale_h;
++            mu[k]              = mean;
++            sd[k]              = __half2float(scale_h);
 +        }
-+        float norm = __half2float(__float2half(rms(x)));
++        __syncthreads();
++
++        for (int t = int(threadIdx.x) / 32; t < block; t += 4) {
++            float x[W];
 +#pragma unroll
-+        for (int i = 0; i < W; ++i)
-+            x[i] *= sign(a.layer, h, l * W + i, W) / fmaxf(norm, 1.e-6f);
-+        hadamard(x);
++            for (int i = 0; i < W; ++i) {
++                const int k = l * W + i;
++                x[i]        = (__half2float(in[size_t(t) * pitch + k]) - mu[k]) / sd[k];
++            }
++            const float norm = __half2float(fp16(rms<W>(x)));
++            const float denom = norm < 1.e-6f ? 1.e-6f : norm;
 +#pragma unroll
-+        for (int i = 0; i < W; ++i) {
-+            int c = encode<N>(x[i]);
-+            x[i] = code<N>(c);
++            for (int i = 0; i < W; ++i) {
++                x[i] = (x[i] * sign(a.layer, h, l * W + i, W)) / denom;
++            }
++            hadamard<W>(x);
 +#pragma unroll
-+            for (int bit = 0; bit < N; ++bit) {
-+                unsigned word = __ballot_sync(mask, (c >> bit) & 1);
-+                if (l == 0)
-+                    words[(t * W + i) * N + bit] = word;
++            for (int i = 0; i < W; ++i) {
++                const int c = encode<N>(x[i]);
++                x[i]        = code<N>(c);
++#pragma unroll
++                for (int bit = 0; bit < N; ++bit) {
++                    const unsigned word = __ballot_sync(full_mask, (c >> bit) & 1);
++                    if (l == 0) {
++                        words[(t * W + i) * N + bit] = word;
++                    }
++                }
++            }
++            const float gain = norm / rms<W>(x);
++            if (l == 0) {
++                m[2 * D + t] = fp16(gain);
 +            }
 +        }
-+        float gain = norm / rms(x);
-+        if (l == 0)
-+            m[2 * D + t] = __float2half(gain);
++        __syncthreads();
 +    }
 +}
++
++// Maintain the FP16 prefix + tail ring buffer from a.view across all active streams.
++// Preserves intact original FP16 rows (t >= prev_raw_lo) on rollback, while
++// repairing any evicted rows (t < prev_raw_lo) and writing newly appended rows (t >= start).
 +template <int D> static __global__ void retain(Args a) {
-+    int end = int(a.pos[0]) + a.n;
-+    int t = blockIdx.x;
-+    if (t >= prefix)
-+        t += max(0, end - prefix - tail);
-+    if (t >= end)
++    const int       s      = int(blockIdx.y);
++    unsigned char * bank_s = a.bank + size_t(s) * a.bank_nb;
++    const int       start  = int(a.pos[size_t(s) * a.n] % a.kv_size);
++    const int       end    = start + a.n;
++    const int       tail_v = tail_size(a.hold);
++    const Header    hdr    = read_header_for_start(bank_s, start);
++
++    int t = int(blockIdx.x);
++    if (t >= prefix) {
++        t += max(0, end - prefix - tail_v);
++    }
++    if (t >= end) {
 +        return;
-+    // Preserve the original FP16 rows for a short rollback across a block
-+    // boundary. Rebuild a longer rewind's tail from the recovered view.
-+    int start = int(a.pos[0]);
-+    if (t < start && *(const int *)a.bank <= start + hold)
++    }
++    if (t < start && (t < prefix || t >= hdr.raw_lo)) {
 +        return;
-+    size_t pitch = a.heads * D;
-+    half * raw = (half *)(a.bank + 16) + slot(t) * pitch;
-+    for (size_t i = threadIdx.x; i < pitch; i += blockDim.x)
-+        raw[i] = a.view[t * pitch + i];
++    }
++
++    const size_t pitch  = size_t(a.heads) * size_t(D);
++    half *       raw    = reinterpret_cast<half *>(bank_s + sizeof(Header)) + size_t(raw_slot(t, tail_v)) * pitch;
++    const half * view_s = a.view + size_t(s) * size_t(a.rows) * pitch;
++    const half * src    = view_s + size_t(t) * pitch;
++    for (size_t i = size_t(threadIdx.x); i < pitch; i += size_t(blockDim.x)) {
++        raw[i] = src[i];
++    }
 +}
++
 +static __global__ void set_end(Args a) {
-+    *(int *)a.bank = int(a.pos[0]) + a.n;
++    const int       s             = int(blockIdx.x);
++    unsigned char * bank_s        = a.bank + size_t(s) * a.bank_nb;
++    const int       start         = int(a.pos[size_t(s) * a.n] % a.kv_size);
++    const int       end           = start + a.n;
++    const int       tail_v        = tail_size(a.hold);
++    const Header    prev          = read_header_for_start(bank_s, start);
++    const int       intact_sealed = logical_sealed(prev, start, a.hold);
++
++    Header * hdr  = reinterpret_cast<Header *>(bank_s);
++    hdr->end      = end;
++    hdr->raw_lo   = max(prefix, end - tail_v);
++    hdr->n_sealed = max(intact_sealed, sealed_blocks(end, a.hold));
++    hdr->flags    = a.use_sqrt_whiten ? flag_sqrt_whiten : 0;
 +}
-+template <int D, int N> static void run(Args a, int rows, cudaStream_t stream) {
-+    materialize<D, N><<<dim3(rows / 4, a.heads), 128, 0, stream>>>(a);
-+    seal<D, N><<<dim3((a.n + block - 1) / block, a.heads), 128, 0, stream>>>(a);
-+    retain<D><<<prefix + tail, 256, 0, stream>>>(a);
-+    set_end<<<1, 1, 0, stream>>>(a);
++
++template <int D, int N> static void run(Args a, cudaStream_t stream) {
++    if (a.rows > 0) {
++        materialize<D, N><<<dim3((a.rows + 3) / 4, a.heads, a.n_streams), 128, 0, stream>>>(a);
++    }
++    const int seal_grid = a.n > 0 ? (a.n + block - 1) / block : 1;
++    seal<D, N><<<dim3(seal_grid, a.heads, a.n_streams), 128, 0, stream>>>(a);
++    retain<D><<<dim3(prefix + tail_size(a.hold), a.n_streams), 256, 0, stream>>>(a);
++    set_end<<<a.n_streams, 1, 0, stream>>>(a);
 +}
-+static void launch(Args a, int rows, int dim, int bits, cudaStream_t stream) {
++
++static inline void launch(Args a, int dim, int bits, cudaStream_t stream) {
++    if (a.n <= 0) {
++        return;
++    }
 +#define KV_CASE(D, N)                                                                                                  \
 +    case 10 * D + N:                                                                                                   \
-+        run<D, N>(a, rows, stream);                                                                                    \
++        run<D, N>(a, stream);                                                                                          \
 +        break
 +    switch (10 * dim + bits) {
 +        KV_CASE(64, 2);
@@ -541,4 +666,2835 @@ new file mode 100644
 +    }
 +#undef KV_CASE
 +}
++
++// ============================================================================
++// Path 2: Direct viewless bank update (append_direct) for fused decode attention
++// ============================================================================
++
++// Step 1: On a rollback where raw[] evicted rows needed either to rebuild the
++// tail window [max(prefix, end - tail), start) or to complete the partial block
++// [prefix + intact_sealed * block, start), recover ONLY those evicted rows (< prev_raw_lo)
++// from old sealed blocks into raw[]. Instant no-op on normal forward append.
++template <int D, int N> static __global__ void repair_raw_direct(Args a) {
++    constexpr int   W      = D / 32;
++    const int       s      = int(blockIdx.z);
++    unsigned char * bank_s = a.bank + size_t(s) * a.bank_nb;
++    const int       start  = int(a.pos[size_t(s) * a.n] % a.kv_size);
++    const int       end    = start + a.n;
++    const int       tail_v = tail_size(a.hold);
++    const Header    hdr    = read_header_for_start(bank_s, start);
++
++    const int intact_sealed = logical_sealed(hdr, start, a.hold);
++    const int want_raw_lo   = max(prefix, end - tail_v);
++    const int repair_lo     = max(prefix, min(prefix + intact_sealed * block, want_raw_lo));
++    const int repair_hi     = min(start, hdr.raw_lo);
++    if (repair_lo >= repair_hi) {
++        return;
++    }
++
++    const int    h     = int(blockIdx.y);
++    const int    l     = int(threadIdx.x) % 32;
++    const size_t pitch = size_t(a.heads) * size_t(D);
++
++    for (int t = repair_lo + int(blockIdx.x) * 4 + int(threadIdx.x) / 32;
++         t < repair_hi;
++         t += int(gridDim.x) * 4) {
++        half * raw = reinterpret_cast<half *>(bank_s + sizeof(Header))
++                   + size_t(raw_slot(t, tail_v)) * pitch + h * D + l * W;
++        float val[W];
++        decode_sealed_row<D, N>(bank_s, a.heads, a.layer, h, t, l, tail_v, val);
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            raw[i] = fp16(val[i]);
++        }
++    }
++}
++
++// Fused queries have finished reading the old layout. A standalone bulk append
++// can also seal directly from current before it overwrites the old ring.
++template <int D, int N> static __global__ void seal_direct(Args a) {
++    constexpr int   W      = D / 32;
++    const int       s      = int(blockIdx.z);
++    unsigned char * bank_s = a.bank + size_t(s) * a.bank_nb;
++    const int       start  = int(a.pos[size_t(s) * a.n] % a.kv_size);
++    const int       end    = start + a.n;
++    const int       tail_v = tail_size(a.hold);
++    const Header    hdr    = read_header_for_start(bank_s, start);
++
++    const int b_begin = logical_sealed(hdr, start, a.hold);
++    const int b_end   = sealed_blocks(end, a.hold);
++    if (b_begin >= b_end) {
++        return;
++    }
++
++    const int     h        = int(blockIdx.y);
++    const int     l        = int(threadIdx.x) % 32;
++    const size_t  pitch    = size_t(a.heads) * size_t(D);
++    const half *  raw_base = reinterpret_cast<const half *>(bank_s + sizeof(Header));
++
++    const float * cur_s = a.current + size_t(s) * a.n * pitch;
++    auto load_fp16_val = [&](int t_abs, int k) -> float {
++        if (t_abs >= start) {
++            return __half2float(fp16(cur_s[size_t(t_abs - start) * pitch + size_t(h) * D + k]));
++        }
++        return __half2float(raw_base[size_t(raw_slot(t_abs, tail_v)) * pitch + size_t(h) * size_t(D) + k]);
++    };
++
++    __shared__ float mu[D], sd[D];
++
++    for (int b = b_begin + int(blockIdx.x); b < b_end; b += int(gridDim.x)) {
++        half *     m      = meta_ptr<D, N>(bank_s, a.heads, b, h, tail_v);
++        unsigned * words  = reinterpret_cast<unsigned *>(m + 2 * D + block);
++        const int  t_base = prefix + b * block;
++
++        for (int k = int(threadIdx.x); k < D; k += int(blockDim.x)) {
++            float sum = 0.f;
++            for (int t = 0; t < block; ++t) {
++                sum += load_fp16_val(t_base + t, k);
++            }
++            const half  mean_h = fp16(sum / float(block));
++            const float mean   = __half2float(mean_h);
++
++            float var = 0.f;
++            for (int t = 0; t < block; ++t) {
++                const float diff = load_fp16_val(t_base + t, k) - mean;
++                var += diff * diff;
++            }
++            const half scale_h = compute_scale_half(var / float(block), a.use_sqrt_whiten);
++            m[k]               = mean_h;
++            m[D + k]           = scale_h;
++            mu[k]              = mean;
++            sd[k]              = __half2float(scale_h);
++        }
++        __syncthreads();
++
++        for (int t = int(threadIdx.x) / 32; t < block; t += 4) {
++            float x[W];
++#pragma unroll
++            for (int i = 0; i < W; ++i) {
++                const int k = l * W + i;
++                x[i]        = (load_fp16_val(t_base + t, k) - mu[k]) / sd[k];
++            }
++            const float norm = __half2float(fp16(rms<W>(x)));
++            const float denom = norm < 1.e-6f ? 1.e-6f : norm;
++#pragma unroll
++            for (int i = 0; i < W; ++i) {
++                x[i] = (x[i] * sign(a.layer, h, l * W + i, W)) / denom;
++            }
++            hadamard<W>(x);
++#pragma unroll
++            for (int i = 0; i < W; ++i) {
++                const int c = encode<N>(x[i]);
++                x[i]        = code<N>(c);
++#pragma unroll
++                for (int bit = 0; bit < N; ++bit) {
++                    const unsigned word = __ballot_sync(full_mask, (c >> bit) & 1);
++                    if (l == 0) {
++                        words[(t * W + i) * N + bit] = word;
++                    }
++                }
++            }
++            const float gain = norm / rms<W>(x);
++            if (l == 0) {
++                m[2 * D + t] = fp16(gain);
++            }
++        }
++        __syncthreads();
++    }
++}
++
++// Step 2: Write newly appended rows from a.current into raw[] (prefix + surviving tail).
++template <int D> static __global__ void write_raw_direct(Args a) {
++    const int       s      = int(blockIdx.y);
++    unsigned char * bank_s = a.bank + size_t(s) * a.bank_nb;
++    const int       start  = int(a.pos[size_t(s) * a.n] % a.kv_size);
++    const int       end    = start + a.n;
++    const int       tail_v = tail_size(a.hold);
++
++    int t = int(blockIdx.x);
++    if (t >= prefix) {
++        t += max(0, end - prefix - tail_v);
++    }
++    if (t < start || t >= end) {
++        return;
++    }
++
++    const size_t  pitch = size_t(a.heads) * size_t(D);
++    half *        raw   = reinterpret_cast<half *>(bank_s + sizeof(Header)) + size_t(raw_slot(t, tail_v)) * pitch;
++    const float * cur_s = a.current + size_t(s) * size_t(a.n) * pitch;
++    const float * src   = cur_s + size_t(t - start) * pitch;
++    for (size_t i = size_t(threadIdx.x); i < pitch; i += size_t(blockDim.x)) {
++        raw[i] = fp16(src[i]);
++    }
++}
++
++enum class append_phase { prepare, commit, both };
++
++template <int D, int N> static void run_direct(Args a, cudaStream_t stream, append_phase phase) {
++    const int tail_v = tail_size(a.hold);
++    if (phase != append_phase::commit) {
++        repair_raw_direct<D, N><<<dim3((tail_v + 3) / 4, a.heads, a.n_streams), 128, 0, stream>>>(a);
++    }
++    if (phase != append_phase::prepare) {
++        seal_direct<D, N><<<dim3((a.n + block - 1) / block, a.heads, a.n_streams), 128, 0, stream>>>(a);
++    }
++    if (phase != append_phase::commit) {
++        write_raw_direct<D><<<dim3(prefix + tail_v, a.n_streams), 256, 0, stream>>>(a);
++    }
++    if (phase != append_phase::prepare) {
++        set_end<<<a.n_streams, 1, 0, stream>>>(a);
++    }
++}
++
++static inline void append_direct(Args a, int dim, int bits, cudaStream_t stream, append_phase phase = append_phase::both) {
++    if (a.n <= 0) {
++        return;
++    }
++    if (phase != append_phase::both && a.n > a.hold + 1) {
++        std::abort(); // Writing a larger batch before sealing can wrap the ring.
++    }
++#define KV_CASE(D, N)                                                                                                  \
++    case 10 * D + N:                                                                                                   \
++        run_direct<D, N>(a, stream, phase);                                                                            \
++        break
++    switch (10 * dim + bits) {
++        KV_CASE(64, 2);
++        KV_CASE(64, 3);
++        KV_CASE(64, 4);
++        KV_CASE(128, 2);
++        KV_CASE(128, 3);
++        KV_CASE(128, 4);
++        KV_CASE(256, 2);
++        KV_CASE(256, 3);
++        KV_CASE(256, 4);
++    default:
++        std::abort();
++    }
++#undef KV_CASE
++}
++
 +} // namespace fermion_kv
+diff -ruN a/ggml/src/ggml-cuda/fermion_kv_attn.cuh b/ggml/src/ggml-cuda/fermion_kv_attn.cuh
+--- a/ggml/src/ggml-cuda/fermion_kv_attn.cuh	1970-01-01 09:00:00.000000000 +0900
++++ b/ggml/src/ggml-cuda/fermion_kv_attn.cuh	2026-12-26 05:59:20.103953107 +0900
+@@ -0,0 +1,551 @@
++// SPDX-License-Identifier: MIT
++// Fused decode-attention CUDA kernel for Fermion-KV following the Neutrino-2 split-K
++// formulation (report/docs/kv.ja.md):
++//
++//   q^T k_hat_t = q^T mu_K + a'_{K,t} * [R(s_K * q)]^T c_{K,t}
++//   sum_t p_t v_hat_t = (sum_t p_t) * mu_V + s_V * R^T(sum_t p_t * a'_{V,t} * c_{V,t})
++//
++// Reads directly from persistent compressed K/V byte banks (FP16 prefix + sealed
++// blocks + FP16 tail) with online softmax and zero full-KV FP16 materialization.
++// Supports GQA (n_head_q / n_head_kv), multi-stream (-np > 1), configurable hold/tail,
++// head dims 64/128/256, K/V bits 2/3/4, causal decode (n_q == 1 or small n_q),
++// optional logit softcap, and attention sinks.
++#pragma once
++
++#include "fermion_kv.cuh"
++#include <cmath>
++
++namespace fermion_kv {
++
++struct AttnArgs {
++    const unsigned char * bank_k;        // persistent K byte bank (raw prepared, old header)
++    size_t                bank_nb_k;     // byte stride between stream K banks
++    const unsigned char * bank_v;        // persistent V byte bank (raw prepared, old header)
++    size_t                bank_nb_v;     // byte stride between stream V banks
++    const float *         q;             // [n_streams * n_q, n_head_q, D]
++    const int64_t *       pos;           // [n_streams * n_q] (pos[s*n_q + iq] % kv_size = start_s + iq)
++    float *               out;           // [n_streams * n_q, n_head_q, D]
++    float *               split_buf;     // optional scratch for n_splits > 1, size attn_split_bytes(...)
++    const float *         sinks;         // optional [n_head_q] attention sink logits (may be nullptr)
++    int                   n_head_q;
++    int                   n_head_kv;
++    int                   n_q;           // tokens per stream (n_tps)
++    int                   kv_size;       // per-stream capacity for pos % kv_size
++    int                   n_streams;     // number of active streams (>= 1)
++    int                   layer;
++    int                   hold;          // hold window [min_hold .. max_hold]
++    int                   n_splits;      // 1 = single-pass (no split_buf); >1 = split-K + reduce
++    float                 kq_scale;      // typically 1 / sqrt(D) or model-specific scale
++    float                 logit_softcap; // <= 0 disables softcapping
++    size_t                q_stride_head; // elements between consecutive Q heads (default D)
++    size_t                q_stride_tok;  // elements between consecutive Q tokens (default n_head_q * D)
++    size_t                o_stride_head; // elements between consecutive output heads (default D)
++    size_t                o_stride_tok;  // elements between consecutive output tokens (default n_head_q * D)
++};
++
++// Heuristic split-K count given host-known approximate KV length (e.g. mctx->get_n_kv()).
++// Returns 1 for short contexts (single-pass, zero workspace) and scales up to saturate SMs
++// on long contexts during decode.
++static inline int choose_splits(int n_q_total, int n_head_q, int kv_est, int max_splits = 16) {
++    if (max_splits <= 1 || kv_est < 1024 || n_q_total <= 0 || n_head_q <= 0) {
++        return 1;
++    }
++    const int est_blocks = kv_est / block;
++    if (est_blocks < 8) {
++        return 1;
++    }
++    // Target ~128-256 CTAs across (n_q_total * n_head_q * n_splits), with at least 4 blocks per split.
++    int s = (128 + n_q_total * n_head_q - 1) / (n_q_total * n_head_q);
++    if (s < 1) {
++        s = 1;
++    }
++    const int by_work = est_blocks / 4;
++    if (s > by_work) {
++        s = by_work;
++    }
++    if (s > max_splits) {
++        s = max_splits;
++    }
++    return s < 1 ? 1 : s;
++}
++
++static __device__ __forceinline__ float warp_reduce_sum(float v) {
++#pragma unroll
++    for (int offset = 16; offset > 0; offset >>= 1) {
++        v += __shfl_xor_sync(full_mask, v, offset);
++    }
++    return v;
++}
++
++static __device__ __forceinline__ float apply_softcap(float score, float softcap) {
++    return softcap > 0.f ? softcap * tanhf(score / softcap) : score;
++}
++
++// Merge one FP16 KV token from raw[] into a warp's running online softmax state (m, l, o).
++template <int W>
++static __device__ __forceinline__ void attend_fp16_token(
++        const half * raw_k_row, const half * raw_v_row,
++        const float (&q)[W], float kq_scale, float softcap,
++        float & m_acc, float & l_acc, float (&o_acc)[W]) {
++    float dot = 0.f;
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        dot += q[i] * __half2float(raw_k_row[i]);
++    }
++    dot         = warp_reduce_sum(dot);
++    float score = apply_softcap(kq_scale * dot, softcap);
++
++    if (!isfinite(score)) {
++        return;
++    }
++    const float m_new = fmaxf(m_acc, score);
++    const float s_old = (m_acc == -INFINITY) ? 0.f : expf(m_acc - m_new);
++    const float p     = expf(score - m_new);
++    l_acc             = l_acc * s_old + p;
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        o_acc[i] = o_acc[i] * s_old + p * __half2float(raw_v_row[i]);
++    }
++    m_acc = m_new;
++}
++
++// Process one compressed block `b` (covering t_len tokens in [prefix + b*block, prefix + b*block + t_len))
++// using the Neutrino-2 rotated-domain formulation:
++//   1. Once per block: q_dot_mu_K = q^T mu_K, q_rot = H(sgn * s_K * q).
++//   2. Per token j in [0, t_len):
++//        score_j = scale * (q_dot_mu_K + a'_{K,j} * (q_rot^T c_{K,j}))
++//        block-local online softmax accumulating l_blk = sum p_j and u_blk = sum p_j a'_{V,j} c_{V,j}.
++//   3. Once per block: v_blk = l_blk * mu_V + s_V * sgn * H(u_blk), then merge into (m_acc, l_acc, o_acc).
++template <int D, int NK, int NV>
++static __device__ __forceinline__ void attend_sealed_block(
++        const unsigned char * bank_k_s, const unsigned char * bank_v_s,
++        int n_head_kv, int hkv, int b, int t_len, int lane, int tail_v,
++        const float (&q)[D / 32], const float (&sgn)[D / 32],
++        float kq_scale, float softcap,
++        float & m_acc, float & l_acc, float (&o_acc)[D / 32]) {
++    constexpr int W = D / 32;
++
++    const half *     mk      = meta_cptr<D, NK>(bank_k_s, n_head_kv, b, hkv, tail_v);
++    const half *     mv      = meta_cptr<D, NV>(bank_v_s, n_head_kv, b, hkv, tail_v);
++    const unsigned * words_k = reinterpret_cast<const unsigned *>(mk + 2 * D + block);
++    const unsigned * words_v = reinterpret_cast<const unsigned *>(mv + 2 * D + block);
++
++    // 1. Per-block K transform: q_dot_mu_K and q_rot = R(s_K * q).
++    float q_rot[W];
++    float q_mu_part = 0.f;
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        const int   k  = lane * W + i;
++        const float mu = __half2float(mk[k]);
++        const float sk = __half2float(mk[D + k]);
++        q_mu_part += q[i] * mu;
++        q_rot[i] = q[i] * sk * sgn[i];
++    }
++    const float q_dot_mu_k = warp_reduce_sum(q_mu_part);
++    hadamard<W>(q_rot);
++
++    // 2. Per-token dot product + block-local online softmax in compressed V coordinates.
++    float m_blk = -INFINITY;
++    float l_blk = 0.f;
++    float u_blk[W];
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        u_blk[i] = 0.f;
++    }
++
++    for (int j = 0; j < t_len; ++j) {
++        const unsigned * wk = words_k + j * W * NK;
++        float dot_c         = 0.f;
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            int ck = 0;
++#pragma unroll
++            for (int bit = 0; bit < NK; ++bit) {
++                ck |= ((wk[i * NK + bit] >> lane) & 1u) << bit;
++            }
++            dot_c += q_rot[i] * code<NK>(ck);
++        }
++        dot_c = warp_reduce_sum(dot_c);
++
++        const float ak    = __half2float(mk[2 * D + j]);
++        const float score = apply_softcap(kq_scale * (q_dot_mu_k + ak * dot_c), softcap);
++
++        if (!isfinite(score)) {
++            continue;
++        }
++        const float m_new = fmaxf(m_blk, score);
++        const float s_old = (m_blk == -INFINITY) ? 0.f : expf(m_blk - m_new);
++        const float p     = expf(score - m_new);
++        l_blk             = l_blk * s_old + p;
++
++        const float      p_av = p * __half2float(mv[2 * D + j]);
++        const unsigned * wv   = words_v + j * W * NV;
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            int cv = 0;
++#pragma unroll
++            for (int bit = 0; bit < NV; ++bit) {
++                cv |= ((wv[i * NV + bit] >> lane) & 1u) << bit;
++            }
++            u_blk[i] = u_blk[i] * s_old + p_av * code<NV>(cv);
++        }
++        m_blk = m_new;
++    }
++
++    // 3. Inverse V rotation once per block and merge into running online softmax.
++    if (l_blk > 0.f) {
++        hadamard<W>(u_blk);
++        const float m_new = fmaxf(m_acc, m_blk);
++        const float s_old = (m_acc == -INFINITY) ? 0.f : expf(m_acc - m_new);
++        const float s_blk = expf(m_blk - m_new);
++        l_acc             = l_acc * s_old + l_blk * s_blk;
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            const int   k     = lane * W + i;
++            const float mu_v  = __half2float(mv[k]);
++            const float s_v   = __half2float(mv[D + k]);
++            const float v_blk = l_blk * mu_v + s_v * sgn[i] * u_blk[i];
++            o_acc[i]          = o_acc[i] * s_old + v_blk * s_blk;
++        }
++        m_acc = m_new;
++    }
++}
++
++// Main fused decode-attention kernel.
++// Grid:  dim3(n_head_q, n_streams * n_q, n_splits)
++// Block: 128 threads (NWARPS = 4 warps cooperating via intra-CTA split-K).
++template <int D, int NK, int NV>
++static __global__ void __launch_bounds__(128) attend_kernel(AttnArgs a) {
++    constexpr int W      = D / 32;
++    constexpr int NWARPS = 4;
++
++    const int hq       = int(blockIdx.x);
++    const int y        = int(blockIdx.y); // global query index in [0, n_streams * n_q)
++    const int s        = y / a.n_q;
++    const int iq       = y % a.n_q;
++    const int split_id = int(blockIdx.z);
++    const int n_splits = int(gridDim.z);
++    const int warp     = int(threadIdx.x) / 32;
++    const int lane     = int(threadIdx.x) % 32;
++
++    const int gqa_ratio = a.n_head_q / a.n_head_kv;
++    const int hkv       = hq / gqa_ratio;
++
++    const unsigned char * bank_k_s = a.bank_k + size_t(s) * a.bank_nb_k;
++    const unsigned char * bank_v_s = a.bank_v + size_t(s) * a.bank_nb_v;
++
++    // Causal KV length visible to query iq within stream s.
++    const int    q_pos  = int(a.pos[size_t(s) * a.n_q] % a.kv_size) + iq;
++    const int    kv_end = q_pos + 1;
++    const int    tail_v = tail_size(a.hold);
++    const int start = q_pos - iq;
++    const Header hdr = read_header_for_start(bank_k_s, start);
++    const int attn_n_sealed = logical_sealed(hdr, start, a.hold);
++
++    // Load query vector q[W] and deterministic R signs sgn[W] into registers.
++    const float * q_ptr = a.q + size_t(y) * a.q_stride_tok + size_t(hq) * a.q_stride_head;
++    float         q[W];
++    float         sgn[W];
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        const int k = lane * W + i;
++        q[i]        = q_ptr[k];
++        sgn[i]      = sign(a.layer, hkv, k, W);
++    }
++
++    // Partition [0, kv_end) into 3 disjoint regions:
++    //   1. FP16 prefix:   [0, prefix_end)
++    //   2. Sealed blocks: b in [0, n_sealed_vis) covering [prefix, sealed_limit)
++    //   3. FP16 tail:     [tail_start, kv_end)
++    const int prefix_end   = min(kv_end, prefix);
++    const int sealed_limit = min(kv_end, prefix + attn_n_sealed * block);
++    const int n_sealed_vis = (max(0, sealed_limit - prefix) + block - 1) / block;
++    const int tail_start   = max(prefix_end, sealed_limit);
++
++    const size_t pitch = size_t(a.n_head_kv) * size_t(D);
++    const half * raw_k = reinterpret_cast<const half *>(bank_k_s + sizeof(Header))
++                       + size_t(hkv) * size_t(D) + lane * W;
++    const half * raw_v = reinterpret_cast<const half *>(bank_v_s + sizeof(Header))
++                       + size_t(hkv) * size_t(D) + lane * W;
++
++    float m_acc = -INFINITY;
++    float l_acc = 0.f;
++    float o_acc[W];
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        o_acc[i] = 0.f;
++    }
++
++    // Region 1: FP16 prefix (assigned to split 0).
++    if (split_id == 0) {
++        for (int t = warp; t < prefix_end; t += NWARPS) {
++            const size_t off = size_t(t) * pitch;
++            attend_fp16_token<W>(raw_k + off, raw_v + off, q, a.kq_scale, a.logit_softcap, m_acc, l_acc, o_acc);
++        }
++    }
++
++    // Region 2: Compressed sealed blocks distributed across (split_id, warp).
++    const int total_workers = n_splits * NWARPS;
++    const int worker_id     = split_id * NWARPS + warp;
++    for (int b = worker_id; b < n_sealed_vis; b += total_workers) {
++        const int t_start = prefix + b * block;
++        const int t_len   = min(block, kv_end - t_start);
++        attend_sealed_block<D, NK, NV>(
++            bank_k_s, bank_v_s, a.n_head_kv, hkv, b, t_len, lane, tail_v,
++            q, sgn, a.kq_scale, a.logit_softcap, m_acc, l_acc, o_acc);
++    }
++
++    // Region 3: FP16 tail (assigned to last split so work balances with split 0).
++    if (split_id == n_splits - 1) {
++        for (int t = tail_start + warp; t < kv_end; t += NWARPS) {
++            const size_t off = size_t(raw_slot(t, tail_v)) * pitch;
++            attend_fp16_token<W>(raw_k + off, raw_v + off, q, a.kq_scale, a.logit_softcap, m_acc, l_acc, o_acc);
++        }
++    }
++
++    // Intra-CTA reduction across the NWARPS = 4 warps via shared memory.
++    __shared__ float smem_m[NWARPS];
++    __shared__ float smem_l[NWARPS];
++    __shared__ float smem_o[NWARPS][D];
++
++    if (lane == 0) {
++        smem_m[warp] = m_acc;
++        smem_l[warp] = l_acc;
++    }
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        smem_o[warp][lane * W + i] = o_acc[i];
++    }
++    __syncthreads();
++
++    if (warp != 0) {
++        return;
++    }
++
++    // Warp 0 merges all 4 warps' partials.
++    float m_tot = -INFINITY;
++#pragma unroll
++    for (int w = 0; w < NWARPS; ++w) {
++        if (smem_l[w] > 0.f) {
++            m_tot = fmaxf(m_tot, smem_m[w]);
++        }
++    }
++
++    float l_tot = 0.f;
++    float o_tot[W];
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        o_tot[i] = 0.f;
++    }
++
++    if (m_tot > -INFINITY) {
++#pragma unroll
++        for (int w = 0; w < NWARPS; ++w) {
++            const float lw = smem_l[w];
++            if (lw > 0.f) {
++                const float sw = expf(smem_m[w] - m_tot);
++                l_tot += lw * sw;
++#pragma unroll
++                for (int i = 0; i < W; ++i) {
++                    o_tot[i] += smem_o[w][lane * W + i] * sw;
++                }
++            }
++        }
++    }
++
++    if (n_splits == 1) {
++        // Optional attention sink (adds virtual key with score sinks[hq] and value 0).
++        if (a.sinks != nullptr && isfinite(a.sinks[hq])) {
++            const float sv    = a.sinks[hq];
++            const float m_new = fmaxf(m_tot, sv);
++            const float s_old = (m_tot == -INFINITY) ? 0.f : expf(m_tot - m_new);
++            l_tot             = l_tot * s_old + expf(sv - m_new);
++#pragma unroll
++            for (int i = 0; i < W; ++i) {
++                o_tot[i] *= s_old;
++            }
++            m_tot = m_new;
++        }
++        const float inv_l = l_tot > 0.f ? (1.f / l_tot) : 0.f;
++        float *     dst   = a.out + size_t(y) * a.o_stride_tok + size_t(hq) * a.o_stride_head;
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            dst[lane * W + i] = o_tot[i] * inv_l;
++        }
++    } else {
++        // Write split partial [m_tot, l_tot, o_tot[0..D-1]] to split_buf.
++        const size_t idx = (size_t(y) * size_t(a.n_head_q) + size_t(hq)) * size_t(n_splits) + size_t(split_id);
++        float *      dst = a.split_buf + idx * size_t(D + 2);
++        if (lane == 0) {
++            dst[0] = m_tot;
++            dst[1] = l_tot;
++        }
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            dst[2 + lane * W + i] = o_tot[i];
++        }
++    }
++}
++
++// Split-K reduction kernel (launched only when n_splits > 1).
++// Grid:  dim3(n_head_q, n_streams * n_q)
++// Block: 32 threads (1 warp per (y, hq)).
++template <int D> static __global__ void reduce_splits_kernel(AttnArgs a) {
++    constexpr int W = D / 32;
++
++    const int hq       = int(blockIdx.x);
++    const int y        = int(blockIdx.y);
++    const int lane     = int(threadIdx.x);
++    const int n_splits = a.n_splits;
++
++    const size_t  base = (size_t(y) * size_t(a.n_head_q) + size_t(hq)) * size_t(n_splits);
++    const float * buf  = a.split_buf + base * size_t(D + 2);
++
++    float m_tot = -INFINITY;
++    for (int sp = 0; sp < n_splits; ++sp) {
++        const float * p = buf + size_t(sp) * size_t(D + 2);
++        if (p[1] > 0.f) {
++            m_tot = fmaxf(m_tot, p[0]);
++        }
++    }
++
++    float l_tot = 0.f;
++    float o_tot[W];
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        o_tot[i] = 0.f;
++    }
++
++    if (m_tot > -INFINITY) {
++        for (int sp = 0; sp < n_splits; ++sp) {
++            const float * p  = buf + size_t(sp) * size_t(D + 2);
++            const float   ls = p[1];
++            if (ls > 0.f) {
++                const float sw = expf(p[0] - m_tot);
++                l_tot += ls * sw;
++#pragma unroll
++                for (int i = 0; i < W; ++i) {
++                    o_tot[i] += p[2 + lane * W + i] * sw;
++                }
++            }
++        }
++    }
++
++    if (a.sinks != nullptr && isfinite(a.sinks[hq])) {
++        const float sv    = a.sinks[hq];
++        const float m_new = fmaxf(m_tot, sv);
++        const float s_old = (m_tot == -INFINITY) ? 0.f : expf(m_tot - m_new);
++        l_tot             = l_tot * s_old + expf(sv - m_new);
++#pragma unroll
++        for (int i = 0; i < W; ++i) {
++            o_tot[i] *= s_old;
++        }
++    }
++
++    const float inv_l = l_tot > 0.f ? (1.f / l_tot) : 0.f;
++    float *     dst   = a.out + size_t(y) * a.o_stride_tok + size_t(hq) * a.o_stride_head;
++#pragma unroll
++    for (int i = 0; i < W; ++i) {
++        dst[lane * W + i] = o_tot[i] * inv_l;
++    }
++}
++
++template <int D, int NK, int NV> static void run_attend(AttnArgs a, cudaStream_t stream) {
++    const int n_q_total = a.n_streams * a.n_q;
++    if (n_q_total <= 0 || a.n_head_q <= 0) {
++        return;
++    }
++    if (a.n_splits < 1 || a.split_buf == nullptr) {
++        a.n_splits = 1;
++    }
++    attend_kernel<D, NK, NV><<<dim3(a.n_head_q, n_q_total, a.n_splits), 128, 0, stream>>>(a);
++    if (a.n_splits > 1) {
++        reduce_splits_kernel<D><<<dim3(a.n_head_q, n_q_total), 32, 0, stream>>>(a);
++    }
++}
++
++static inline void launch_attend(AttnArgs a, int dim, int k_bits, int v_bits, cudaStream_t stream) {
++#define ATTN_CASE(D, NK, NV)                                                                                           \
++    case 100 * D + 10 * NK + NV:                                                                                       \
++        run_attend<D, NK, NV>(a, stream);                                                                              \
++        break
++#define ATTN_BITS(D)                                                                                                   \
++    ATTN_CASE(D, 2, 2);                                                                                                \
++    ATTN_CASE(D, 2, 3);                                                                                                \
++    ATTN_CASE(D, 2, 4);                                                                                                \
++    ATTN_CASE(D, 3, 2);                                                                                                \
++    ATTN_CASE(D, 3, 3);                                                                                                \
++    ATTN_CASE(D, 3, 4);                                                                                                \
++    ATTN_CASE(D, 4, 2);                                                                                                \
++    ATTN_CASE(D, 4, 3);                                                                                                \
++    ATTN_CASE(D, 4, 4)
++
++    switch (100 * dim + 10 * k_bits + v_bits) {
++        ATTN_BITS(64);
++        ATTN_BITS(128);
++        ATTN_BITS(256);
++    default:
++        std::abort();
++    }
++
++#undef ATTN_BITS
++#undef ATTN_CASE
++}
++
++// End-to-end fused decode helper: updates K and V byte banks directly (no dense view)
++// and computes causal GQA attention directly from the compressed banks across all streams.
++static inline void append_and_attend(
++        unsigned char * bank_k, size_t bank_nb_k,
++        unsigned char * bank_v, size_t bank_nb_v,
++        const float * q, const float * k_cur, const float * v_cur,
++        const int64_t * pos, float * out, float * split_buf, const float * sinks,
++        int n_head_q, int n_head_kv, int n_q, int kv_size, int n_streams,
++        int dim, int k_bits, int v_bits,
++        int layer, int hold_val, int n_splits, float kq_scale, float logit_softcap,
++        int use_sqrt_whiten, cudaStream_t stream,
++        size_t q_stride_head = 0, size_t q_stride_tok = 0,
++        size_t o_stride_head = 0, size_t o_stride_tok = 0) {
++    if (n_q <= 0) {
++        return;
++    }
++    Args ak{
++        bank_k, bank_nb_k, k_cur, pos, nullptr,
++        n_head_kv, n_q, 0, kv_size, n_streams, layer, hold_val, use_sqrt_whiten,
++    };
++    Args av{
++        bank_v, bank_nb_v, v_cur, pos, nullptr,
++        n_head_kv, n_q, 0, kv_size, n_streams, layer, hold_val, use_sqrt_whiten,
++    };
++    append_direct(ak, dim, k_bits, stream, append_phase::prepare);
++    append_direct(av, dim, v_bits, stream, append_phase::prepare);
++
++    AttnArgs aa{};
++    aa.bank_k        = bank_k;
++    aa.bank_nb_k     = bank_nb_k;
++    aa.bank_v        = bank_v;
++    aa.bank_nb_v     = bank_nb_v;
++    aa.q             = q;
++    aa.pos           = pos;
++    aa.out           = out;
++    aa.split_buf     = split_buf;
++    aa.sinks         = sinks;
++    aa.n_head_q      = n_head_q;
++    aa.n_head_kv     = n_head_kv;
++    aa.n_q           = n_q;
++    aa.kv_size       = kv_size;
++    aa.n_streams     = n_streams;
++    aa.layer         = layer;
++    aa.hold          = hold_val;
++    aa.n_splits      = n_splits;
++    aa.kq_scale      = kq_scale;
++    aa.logit_softcap = logit_softcap;
++    aa.q_stride_head = q_stride_head ? q_stride_head : size_t(dim);
++    aa.q_stride_tok  = q_stride_tok  ? q_stride_tok  : size_t(n_head_q) * size_t(dim);
++    aa.o_stride_head = o_stride_head ? o_stride_head : size_t(dim);
++    aa.o_stride_tok  = o_stride_tok  ? o_stride_tok  : size_t(n_head_q) * size_t(dim);
++    launch_attend(aa, dim, k_bits, v_bits, stream);
++    append_direct(ak, dim, k_bits, stream, append_phase::commit);
++    append_direct(av, dim, v_bits, stream, append_phase::commit);
++}
++
++} // namespace fermion_kv
+diff -ruN a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu	2026-11-20 16:51:41.000000000 +0900
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu	2026-12-26 05:59:20.105818011 +0900
+@@ -2532,6 +2532,104 @@
+     return ggml_cuda_mmq_fusion_is_efficient(x_up->type, ggml_prec_get_src(up, 1), x_up->ne[1], ncols, nchannels, device);
+ }
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#include "fermion_kv_attn.cuh"
++
++static void ggml_cuda_fermion_kv(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const int dim     = int(dst->ne[0]);
++    const int heads   = int(dst->ne[1]);
++    const int rows    = int(dst->ne[2]);
++    const int ns      = int(dst->ne[3]);
++    const int flags   = dst->op_params[10];
++    const int hold    = dst->op_params[11];
++    const int kv_size = dst->op_params[12];
++    const int layer   = dst->op_params[13];
++    const int bits    = dst->op_params[14];
++    auto * bank = dst->src[0];
++    auto * x    = dst->src[1];
++    auto * ids  = dst->src[2];
++    GGML_ASSERT(dst->type == GGML_TYPE_F16 && dst->op_params[15] == fermion_kv::tag);
++    GGML_ASSERT(bank->type == GGML_TYPE_I8 && bank->ne[1] == ns && bank->nb[1] == size_t(bank->ne[0]));
++    GGML_ASSERT(x->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I64 && ggml_is_contiguous(x));
++    GGML_ASSERT(x->ne[0] == dim && x->ne[1] == heads && x->ne[2] == ids->ne[0]);
++    GGML_ASSERT(ns >= 1 && x->ne[2] % ns == 0);
++    const int n_tps = int(x->ne[2] / ns);
++    GGML_ASSERT(n_tps >= 1 && n_tps <= rows && rows <= kv_size);
++    GGML_ASSERT(hold >= fermion_kv::min_hold && hold <= fermion_kv::max_hold);
++    GGML_ASSERT(size_t(bank->ne[0]) >= fermion_kv::bytes(dim, heads, rows, bits, hold));
++    fermion_kv::Args a = {
++        (unsigned char *) bank->data,
++        bank->nb[1],
++        (const float *) x->data,
++        (const int64_t *) ids->data,
++        (half *) dst->data,
++        heads, n_tps, rows, kv_size, ns, layer, hold,
++        (flags & fermion_kv::flag_sqrt_whiten) ? 1 : 0,
++    };
++    fermion_kv::launch(a, dim, bits, ctx.stream());
++}
++
++static void ggml_cuda_fermion_kv_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    auto * bk  = dst->src[0];
++    auto * bv  = dst->src[1];
++    auto * q   = dst->src[2];
++    auto * kc  = dst->src[3];
++    auto * vc  = dst->src[4];
++    auto * ids = dst->src[5];
++    auto * snk = dst->src[6]; // may be nullptr
++
++    const int dim       = int(dst->ne[0]);
++    const int n_head_q  = int(dst->ne[1]);
++    const int n_q_total = int(dst->ne[2]);
++    const int n_head_kv = int(kc->ne[1]);
++    const int hold      = dst->op_params[7] & 0xffff;
++    const int flags     = (dst->op_params[7] >> 16) & 0xffff;
++    const int kv_size   = dst->op_params[8];
++    const int kv_est    = dst->op_params[9];
++    const int ns        = dst->op_params[12];
++    const int layer     = dst->op_params[13];
++    const int k_bits    = (dst->op_params[14] >> 8) & 0xff;
++    const int v_bits    = dst->op_params[14] & 0xff;
++
++    float kq_scale = 0.f, softcap = 0.f;
++    memcpy(&kq_scale, &dst->op_params[10], sizeof(float));
++    memcpy(&softcap,  &dst->op_params[11], sizeof(float));
++
++    GGML_ASSERT(dst->type == GGML_TYPE_F32 && dst->op_params[15] == fermion_kv::attn_tag);
++    GGML_ASSERT(bk->type == GGML_TYPE_I8 && bv->type == GGML_TYPE_I8);
++    GGML_ASSERT(ns >= 1 && bk->ne[1] == ns && bv->ne[1] == ns);
++    GGML_ASSERT(bk->nb[1] == size_t(bk->ne[0]) && bv->nb[1] == size_t(bv->ne[0]));
++    GGML_ASSERT(q->type == GGML_TYPE_F32 && kc->type == GGML_TYPE_F32 && vc->type == GGML_TYPE_F32);
++    GGML_ASSERT(ids->type == GGML_TYPE_I64 && ggml_is_contiguous(q) && ggml_is_contiguous(kc) && ggml_is_contiguous(vc));
++    GGML_ASSERT(n_q_total >= ns && n_q_total % ns == 0 && ids->ne[0] == n_q_total);
++    GGML_ASSERT(q->ne[0] == dim && kc->ne[0] == dim && vc->ne[0] == dim);
++    GGML_ASSERT(kc->ne[1] == n_head_kv && vc->ne[1] == n_head_kv && n_head_q % n_head_kv == 0);
++    GGML_ASSERT(snk == nullptr || (snk->type == GGML_TYPE_F32 && snk->ne[0] == n_head_q && ggml_is_contiguous(snk)));
++    GGML_ASSERT(hold >= fermion_kv::min_hold && hold <= fermion_kv::max_hold);
++    GGML_ASSERT(size_t(bk->ne[0]) >= fermion_kv::bytes(dim, n_head_kv, kv_size, k_bits, hold));
++    GGML_ASSERT(size_t(bv->ne[0]) >= fermion_kv::bytes(dim, n_head_kv, kv_size, v_bits, hold));
++
++    const int n_tps    = n_q_total / ns;
++    GGML_ASSERT(n_tps <= hold + 1);
++    const int sqw      = (flags & fermion_kv::flag_sqrt_whiten) ? 1 : 0;
++    const int n_splits = fermion_kv::choose_splits(n_q_total, n_head_q, kv_est);
++    ggml_cuda_pool_alloc<float> split_alloc(ctx.pool());
++    float * split_buf = nullptr;
++    if (n_splits > 1) {
++        split_buf = split_alloc.alloc(fermion_kv::attn_split_bytes(n_q_total, n_head_q, dim, n_splits) / sizeof(float));
++    }
++
++    fermion_kv::append_and_attend(
++        (unsigned char *) bk->data, bk->nb[1],
++        (unsigned char *) bv->data, bv->nb[1],
++        (const float *) q->data, (const float *) kc->data, (const float *) vc->data,
++        (const int64_t *) ids->data, (float *) dst->data, split_buf,
++        snk ? (const float *) snk->data : nullptr,
++        n_head_q, n_head_kv, n_tps, kv_size, ns,
++        dim, k_bits, v_bits, layer, hold, n_splits, kq_scale, softcap, sqw, ctx.stream());
++}
++#endif
++
+ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+     GGML_TENSOR_BINARY_OP_LOCALS
+ 
+@@ -3003,6 +3101,15 @@
+         case GGML_OP_MUL_MAT:
+             ggml_cuda_mul_mat(ctx, dst->src[0], dst->src[1], dst);
+             break;
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++        case GGML_OP_CUSTOM:
++            if (dst->op_params[15] == fermion_kv::attn_tag) {
++                ggml_cuda_fermion_kv_attn(ctx, dst);
++            } else {
++                ggml_cuda_fermion_kv(ctx, dst);
++            }
++            break;
++#endif
+         case GGML_OP_MUL_MAT_ID:
+             ggml_cuda_mul_mat_id(ctx, dst);
+             break;
+@@ -3322,6 +3429,19 @@
+             continue;
+         }
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++        // Split-K scratch can evict a legacy allocation during capture.
++        if (node->op == GGML_OP_CUSTOM && node->op_params[15] == fermion_kv::attn_tag) {
++#if defined(GGML_USE_VMM)
++            if (ggml_cuda_pool_debug_enabled() || !ggml_cuda_info().devices[ggml_cuda_get_device()].vmm) {
++                return false;
++            }
++#else
++            return false;
++#endif
++        }
++#endif
++
+         // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
+         if (node->op == GGML_OP_MUL_MAT_ID) {
+             const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+@@ -6398,6 +6518,27 @@
+                 default:
+                     return false;
+             }
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++        case GGML_OP_CUSTOM:
++            {
++                auto local_bank = [dev](const ggml_tensor * t) {
++                    if (!t || t->type != GGML_TYPE_I8) {
++                        return false;
++                    }
++                    auto * buf = t->view_src ? t->view_src->buffer : t->buffer;
++                    return buf && ggml_backend_buft_is_cuda(buf->buft) && buf->buft->device == dev;
++                };
++                if (op->op_params[15] == fermion_kv::tag) {
++                    return local_bank(op->src[0]);
++                }
++                if (op->op_params[15] == fermion_kv::attn_tag) {
++                    const auto * sinks = op->src[6];
++                    return local_bank(op->src[0]) && local_bank(op->src[1]) &&
++                           (!sinks || (sinks->type == GGML_TYPE_F32 && sinks->ne[0] == op->ne[1] && ggml_is_contiguous(sinks)));
++                }
++                return false;
++            }
++#endif
+         case GGML_OP_MUL_MAT:
+         case GGML_OP_MUL_MAT_ID:
+             {
+diff -ruN a/include/llama.h b/include/llama.h
+--- a/include/llama.h	2026-11-20 16:51:41.000000000 +0900
++++ b/include/llama.h	2026-12-26 05:58:14.154869319 +0900
+@@ -427,6 +427,8 @@
+                           // try to disable when n_seq_max > 1 for improved performance when the sequences do not share a large prefix
+                           // ref: https://github.com/ggml-org/llama.cpp/pull/14363
+ 
++        bool is_draft;    // speculative draft, including independent draft models
++
+         // [EXPERIMENTAL]
+         // backend sampler chain configuration (make sure the caller keeps the sampler chains alive)
+         // note: the samplers must be sampler chains (i.e. use llama_sampler_chain_init)
+diff -ruN a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-context.cpp	2026-12-26 05:58:14.158702382 +0900
+@@ -546,6 +546,7 @@
+             /*.ctx_type  =*/ cparams.ctx_type,
+             /*.mem_other =*/ llama_get_memory(cparams.ctx_other),
+             /*.no_alloc  =*/ model.no_alloc(),
++            /*.is_draft  =*/ params.is_draft,
+         };
+ 
+         memory.reset(model.create_memory(params_mem, cparams));
+@@ -3285,6 +3286,8 @@
+ public:
+     llama_io_write_dummy(bool skip_tensors) : skip_tensors(skip_tensors) {}
+ 
++    bool sizing() const override { return true; }
++
+     void write(const void * /* src */, size_t size) override {
+         size_written += size;
+     }
+@@ -4461,6 +4464,7 @@
+         /*.op_offload                  =*/ true,
+         /*.swa_full                    =*/ true,
+         /*.kv_unified                  =*/ false,
++        /*.is_draft                    =*/ false,
+         /*.sampler                     =*/ nullptr,
+         /*.n_sampler                   =*/ 0,
+         /*.ctx_other                   =*/ nullptr,
+diff -ruN a/src/llama-graph.cpp b/src/llama-graph.cpp
+--- a/src/llama-graph.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-graph.cpp	2026-12-26 06:00:11.883712503 +0900
+@@ -1,4 +1,7 @@
+ #include "llama-graph.h"
++#include "fermion_kv.h"
++#include <cstdlib>
++#include <stdexcept>
+ 
+ #include "llama-impl.h"
+ #include "llama-model.h"
+@@ -817,7 +820,7 @@
+     // base tensors may not be allocated if there are no non-SWA attention layers
+     if (self_k_idxs && self_k_idxs->buffer) {
+         mctx->get_base()->set_input_k_idxs(self_k_idxs, ubatch);
+-        if (self_v_idxs) {
++        if (self_v_idxs && self_v_idxs->buffer) {
+             mctx->get_base()->set_input_v_idxs(self_v_idxs, ubatch);
+         }
+     }
+@@ -828,7 +831,7 @@
+     // swa tensors may not be allocated if there are no SWA attention layers
+     if (self_k_idxs_swa && self_k_idxs_swa->buffer) {
+         mctx->get_swa()->set_input_k_idxs(self_k_idxs_swa, ubatch);
+-        if (self_v_idxs_swa) {
++        if (self_v_idxs_swa && self_v_idxs_swa->buffer) {
+             mctx->get_swa()->set_input_v_idxs(self_v_idxs_swa, ubatch);
+         }
+     }
+@@ -1244,7 +1247,9 @@
+ 
+ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
+     mctx->get_attn()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
+-    mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
++    if (inp_attn->self_v_idxs && inp_attn->self_v_idxs->buffer) {
++        mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
++    }
+ 
+     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
+     mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
+@@ -1335,7 +1340,9 @@
+     // base tensors may not be allocated if there are no non-SWA attention layers
+     if (inp_attn->self_k_idxs && inp_attn->self_k_idxs->buffer) {
+         attn_ctx->get_base()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
+-        attn_ctx->get_base()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
++        if (inp_attn->self_v_idxs && inp_attn->self_v_idxs->buffer) {
++            attn_ctx->get_base()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
++        }
+     }
+ 
+     if (inp_attn->self_attn_mask.raw && inp_attn->self_attn_mask.raw->buffer) {
+@@ -1345,7 +1352,9 @@
+     // swa tensors may not be allocated if there are no SWA attention layers
+     if (inp_attn->self_k_idxs_swa && inp_attn->self_k_idxs_swa->buffer) {
+         attn_ctx->get_swa()->set_input_k_idxs(inp_attn->self_k_idxs_swa, ubatch);
+-        attn_ctx->get_swa()->set_input_v_idxs(inp_attn->self_v_idxs_swa, ubatch);
++        if (inp_attn->self_v_idxs_swa && inp_attn->self_v_idxs_swa->buffer) {
++            attn_ctx->get_swa()->set_input_v_idxs(inp_attn->self_v_idxs_swa, ubatch);
++        }
+     }
+ 
+     if (inp_attn->self_attn_mask_swa.raw && inp_attn->self_attn_mask_swa.raw->buffer) {
+@@ -1406,7 +1415,9 @@
+     // base tensors may not be allocated if there are no non-SWA attention layers
+     if (inp_attn->self_k_idxs && inp_attn->self_k_idxs->buffer) {
+         attn_ctx->get_base()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
+-        attn_ctx->get_base()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
++        if (inp_attn->self_v_idxs && inp_attn->self_v_idxs->buffer) {
++            attn_ctx->get_base()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
++        }
+     }
+ 
+     if (inp_attn->self_attn_mask.raw && inp_attn->self_attn_mask.raw->buffer) {
+@@ -1420,7 +1431,9 @@
+     // swa tensors may not be allocated if there are no SWA attention layers
+     if (inp_attn->self_k_idxs_swa && inp_attn->self_k_idxs_swa->buffer) {
+         attn_ctx->get_swa()->set_input_k_idxs(inp_attn->self_k_idxs_swa, ubatch);
+-        attn_ctx->get_swa()->set_input_v_idxs(inp_attn->self_v_idxs_swa, ubatch);
++        if (inp_attn->self_v_idxs_swa && inp_attn->self_v_idxs_swa->buffer) {
++            attn_ctx->get_swa()->set_input_v_idxs(inp_attn->self_v_idxs_swa, ubatch);
++        }
+     }
+ 
+     if (inp_attn->self_attn_mask_swa.raw && inp_attn->self_attn_mask_swa.raw->buffer) {
+@@ -3458,6 +3471,108 @@
+     }
+ }
+ 
++static ggml_tensor * build_fermion_kv_expand(
++        ggml_context * ctx0,
++        ggml_tensor  * bank,
++        ggml_tensor  * x,
++        ggml_tensor  * k_idxs,
++        int64_t        n_kv,
++        int            il) {
++    GGML_ASSERT(bank->op_params[15] == fermion_kv::tag && x->type == GGML_TYPE_F32);
++    ggml_tensor * args[] = { bank, ggml_is_contiguous(x) ? x : ggml_cont(ctx0, x), k_idxs };
++    auto cpu = [](ggml_tensor *, int, int, void *) { GGML_ABORT("Fermion-KV requires CUDA"); };
++    auto * out = ggml_custom_4d(ctx0, GGML_TYPE_F16, x->ne[0], x->ne[1], n_kv, bank->ne[1], args, 3, cpu, 1, nullptr);
++    out->op_params[10] = bank->op_params[11]; // flags
++    out->op_params[11] = bank->op_params[12]; // hold
++    out->op_params[12] = bank->op_params[13]; // kv_size
++    out->op_params[13] = il;
++    out->op_params[14] = bank->op_params[14]; // bits
++    out->op_params[15] = fermion_kv::tag;
++    return out;
++}
++
++static bool can_use_fermion_kv_fused(
++        const llama_hparams & hparams,
++        ggml_tensor         * bk,
++        ggml_tensor         * q_cur,
++        ggml_tensor         * k_cur,
++        ggml_tensor         * v_cur,
++        ggml_tensor         * kq_b,
++        ggml_tensor         * kq_mask,
++        ggml_tensor         * kv_rows,
++        ggml_tensor         * sinks,
++        ggml_tensor         * v_mla) {
++    if (!bk->op_params[10]) {
++        return false;
++    }
++    const int64_t ns = bk->ne[1];
++    if (ns < 1 || q_cur->ne[2] <= 0 || q_cur->ne[2] % ns != 0) {
++        return false;
++    }
++    const int64_t n_tps = q_cur->ne[2] / ns;
++    const int fkv_hold = bk->op_params[12];
++    if (n_tps < 1 || n_tps > 16 || n_tps > fkv_hold + 1) {
++        return false;
++    }
++    return q_cur->type == GGML_TYPE_F32 &&
++           k_cur->type == GGML_TYPE_F32 &&
++           v_cur->type == GGML_TYPE_F32 &&
++           kq_b == nullptr &&
++           (!kq_mask || kq_mask->ne[2] == 1) &&
++           kv_rows == nullptr &&
++           v_mla == nullptr &&
++           hparams.f_max_alibi_bias == 0.0f &&
++           (sinks == nullptr || (sinks->type == GGML_TYPE_F32 && sinks->ne[0] == q_cur->ne[1] && ggml_is_contiguous(sinks))) &&
++           q_cur->ne[0] == k_cur->ne[0] && k_cur->ne[0] == v_cur->ne[0] &&
++           k_cur->ne[1] == v_cur->ne[1] &&
++           q_cur->ne[2] == k_cur->ne[2] && k_cur->ne[2] == v_cur->ne[2] &&
++           q_cur->ne[1] >= k_cur->ne[1] && (q_cur->ne[1] % k_cur->ne[1] == 0);
++}
++
++static ggml_tensor * build_fermion_kv_fused_attn(
++        ggml_context                 * ctx0,
++        ggml_cgraph                  * gf,
++        const llama_hparams          & hparams,
++        const llama_kv_cache_context * mctx_cur,
++        ggml_tensor                  * bk,
++        ggml_tensor                  * bv,
++        ggml_tensor                  * q_cur,
++        ggml_tensor                  * k_cur,
++        ggml_tensor                  * v_cur,
++        ggml_tensor                  * k_idxs,
++        ggml_tensor                  * sinks,
++        float                          kq_scale,
++        int                            il) {
++    GGML_ASSERT(bk->op_params[15] == fermion_kv::tag && bv->op_params[15] == fermion_kv::tag);
++    ggml_tensor * qc = ggml_is_contiguous(q_cur) ? q_cur : ggml_cont(ctx0, q_cur);
++    ggml_tensor * kc = ggml_is_contiguous(k_cur) ? k_cur : ggml_cont(ctx0, k_cur);
++    ggml_tensor * vc = ggml_is_contiguous(v_cur) ? v_cur : ggml_cont(ctx0, v_cur);
++
++    ggml_tensor * args[7] = { bk, bv, qc, kc, vc, k_idxs, sinks };
++    const int n_args = sinks ? 7 : 6;
++    auto cpu = [](ggml_tensor *, int, int, void *) { GGML_ABORT("Fermion-KV requires CUDA"); };
++    ggml_tensor * cur = ggml_custom_4d(
++            ctx0, GGML_TYPE_F32, qc->ne[0], qc->ne[1], qc->ne[2], 1, args, n_args, cpu, 1, nullptr);
++
++    const int32_t fkv_hold  = bk->op_params[12];
++    const int32_t fkv_flags = bk->op_params[11];
++    const float   softcap   = hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f;
++
++    cur->op_params[7]  = (fkv_hold & 0xffff) | ((fkv_flags & 0xffff) << 16);
++    cur->op_params[8]  = bk->op_params[13]; // kv_size
++    cur->op_params[9]  = int32_t(mctx_cur->get_n_kv());
++    std::memcpy(&cur->op_params[10], &kq_scale, sizeof(float));
++    std::memcpy(&cur->op_params[11], &softcap,  sizeof(float));
++    cur->op_params[12] = int32_t(bk->ne[1]); // n_streams
++    cur->op_params[13] = il;
++    cur->op_params[14] = (bk->op_params[14] << 8) | bv->op_params[14];
++    cur->op_params[15] = fermion_kv::attn_tag;
++
++    cur = ggml_reshape_2d(ctx0, cur, cur->ne[0] * cur->ne[1], cur->ne[2]);
++    ggml_build_forward_expand(gf, cur);
++    return cur;
++}
++
+ static ggml_tensor * build_attn_scale_kv_output(
+         ggml_context * ctx,
+         const llama_kv_cache_context * mctx,
+@@ -3508,32 +3623,50 @@
+     ggml_build_forward_expand(gf, v_cur);
+     ggml_build_forward_expand(gf, k_cur);
+ 
+-    ggml_tensor * q = q_cur;
+-    ggml_tensor * k;
+-    ggml_tensor * v;
++    const auto & kq_mask = inp->self_attn_mask.raw;
++    const auto & kv_rows = inp->self_attn_mask.rows;
+ 
+-    if (cparams.training) {
+-        GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
++    ggml_tensor * cur = nullptr;
+ 
+-        k = k_cur;
+-        v = v_cur;
++    if (mctx_cur->is_fermion_kv()) {
++        if (!cparams.flash_attn || cparams.training || !cparams.causal_attn || kq_b != nullptr) {
++            throw std::runtime_error("Fermion-KV requires causal Flash Attention without KQ bias");
++        }
++        ggml_tensor * bk = mctx_cur->get_k(ctx0, il);
++        ggml_tensor * bv = mctx_cur->get_v(ctx0, il);
++        const auto & k_idxs = inp->get_k_idxs();
++        if (can_use_fermion_kv_fused(hparams, bk, q_cur, k_cur, v_cur, kq_b, kq_mask, kv_rows, sinks, v_mla)) {
++            cur = build_fermion_kv_fused_attn(ctx0, gf, hparams, mctx_cur, bk, bv, q_cur, k_cur, v_cur, k_idxs, sinks, kq_scale, il);
++        } else {
++            ggml_tensor * k = build_fermion_kv_expand(ctx0, bk, k_cur, k_idxs, mctx_cur->get_n_kv(), il);
++            ggml_tensor * v = build_fermion_kv_expand(ctx0, bv, v_cur, k_idxs, mctx_cur->get_n_kv(), il);
++            cur = build_attn_mha(q_cur, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
++        }
+     } else {
+-        {
+-            const auto & k_idxs = inp->get_k_idxs();
+-            const auto & v_idxs = inp->get_v_idxs();
++        ggml_tensor * q = q_cur;
++        ggml_tensor * k;
++        ggml_tensor * v;
+ 
+-            ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
+-            ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+-        }
++        if (cparams.training) {
++            GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
+ 
+-        k = mctx_cur->get_k(ctx0, il);
+-        v = mctx_cur->get_v(ctx0, il);
+-    }
++            k = k_cur;
++            v = v_cur;
++        } else {
++            {
++                const auto & k_idxs = inp->get_k_idxs();
++                const auto & v_idxs = inp->get_v_idxs();
+ 
+-    const auto & kq_mask = inp->self_attn_mask.raw;
+-    const auto & kv_rows = inp->self_attn_mask.rows;
++                ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
++                ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
++            }
+ 
+-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
++            k = mctx_cur->get_k(ctx0, il);
++            v = mctx_cur->get_v(ctx0, il);
++        }
++
++        cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
++    }
+     cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
+     cb(cur, "kqv_out", il);
+ 
+@@ -3780,7 +3913,8 @@
+         ggml_tensor * sinks,
+         ggml_tensor * v_mla,
+             float     kq_scale,
+-            int       il) {
++            int       il,
++            bool      allow_fusion) {
+     ggml_context * ctx0 = gctx.ctx0;
+     ggml_cgraph  * gf   = gctx.gf;
+ 
+@@ -3821,32 +3955,50 @@
+         ggml_build_forward_expand(gf, v_cur);
+     }
+ 
+-    // whole seq fits into batch in training mode
+-    const bool use_kv_cur = cparams.training && k_cur && v_cur;
+-    if (use_kv_cur) {
+-        GGML_ASSERT(mctx_cur->get_n_kv() == gctx.n_tokens);
+-    }
+-
+-    const bool store_kv = !use_kv_cur || hparams.n_layer_kv_from_start >= 0;
++    ggml_tensor * cur = nullptr;
+ 
+-    // optionally store to KV cache
+-    if (store_kv && k_cur) {
++    if (mctx_cur->is_fermion_kv()) {
++        if (!cparams.flash_attn || cparams.training || !cparams.causal_attn || kq_b != nullptr || !k_cur || !v_cur) {
++            throw std::runtime_error("Fermion-KV requires causal Flash Attention without KQ bias or KV-reuse");
++        }
++        ggml_tensor * bk = mctx_cur->get_k(ctx0, il);
++        ggml_tensor * bv = mctx_cur->get_v(ctx0, il);
+         const auto & k_idxs = is_swa ? inp->get_k_idxs_swa() : inp->get_k_idxs();
++        if (allow_fusion && can_use_fermion_kv_fused(hparams, bk, q_cur, k_cur, v_cur, kq_b, kq_mask, kv_rows, sinks, v_mla)) {
++            cur = build_fermion_kv_fused_attn(ctx0, gf, hparams, mctx_cur, bk, bv, q_cur, k_cur, v_cur, k_idxs, sinks, kq_scale, il);
++        } else {
++            ggml_tensor * k = build_fermion_kv_expand(ctx0, bk, k_cur, k_idxs, mctx_cur->get_n_kv(), il);
++            ggml_tensor * v = build_fermion_kv_expand(ctx0, bv, v_cur, k_idxs, mctx_cur->get_n_kv(), il);
++            cur = gctx.build_attn_mha(q_cur, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
++        }
++    } else {
++        // whole seq fits into batch in training mode
++        const bool use_kv_cur = cparams.training && k_cur && v_cur;
++        if (use_kv_cur) {
++            GGML_ASSERT(mctx_cur->get_n_kv() == gctx.n_tokens);
++        }
+ 
+-        ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
+-    }
++        const bool store_kv = !use_kv_cur || hparams.n_layer_kv_from_start >= 0;
+ 
+-    if (store_kv && v_cur) {
+-        const auto & v_idxs = is_swa ? inp->get_v_idxs_swa() : inp->get_v_idxs();
++        // optionally store to KV cache
++        if (store_kv && k_cur) {
++            const auto & k_idxs = is_swa ? inp->get_k_idxs_swa() : inp->get_k_idxs();
+ 
+-        ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+-    }
++            ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
++        }
+ 
+-    ggml_tensor * q = q_cur;
+-    ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
+-    ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
++        if (store_kv && v_cur) {
++            const auto & v_idxs = is_swa ? inp->get_v_idxs_swa() : inp->get_v_idxs();
+ 
+-    ggml_tensor * cur = gctx.build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
++            ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
++        }
++
++        ggml_tensor * q = q_cur;
++        ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
++        ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
++
++        cur = gctx.build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
++    }
+     cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
+     gctx.cb(cur, "kqv_out", il);
+ 
+@@ -3887,7 +4039,7 @@
+     const auto & kq_mask = is_swa ? inp->self_attn_mask_swa.raw  : inp->self_attn_mask.raw;
+     const auto & kv_rows = is_swa ? inp->self_attn_mask_swa.rows : inp->self_attn_mask.rows;
+ 
+-    return build_attn_iswa_impl(*this, inp, wo, wo_b, wo_s, q_cur, k_cur, v_cur, kq_b, kq_mask, kv_rows, sinks, v_mla, kq_scale, il);
++    return build_attn_iswa_impl(*this, inp, wo, wo_b, wo_s, q_cur, k_cur, v_cur, kq_b, kq_mask, kv_rows, sinks, v_mla, kq_scale, il, /* allow_fusion */ true);
+ }
+ 
+ ggml_tensor * llm_graph_context::build_attn(
+@@ -4511,7 +4663,7 @@
+     }
+     cb(kq_mask, "kq_mask_rel_pos", il);
+ 
+-    return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, wo_s, q_cur, k_cur, v_cur, nullptr, kq_mask, nullptr, sinks, nullptr, kq_scale, il);
++    return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, wo_s, q_cur, k_cur, v_cur, nullptr, kq_mask, nullptr, sinks, nullptr, kq_scale, il, /* allow_fusion */ false);
+ }
+ 
+ void llm_graph_context::build_dense_out(
+diff -ruN a/src/llama-io.h b/src/llama-io.h
+--- a/src/llama-io.h	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-io.h	2026-12-26 05:58:14.158344407 +0900
+@@ -11,6 +11,7 @@
+     llama_io_write_i() = default;
+     virtual ~llama_io_write_i() = default;
+ 
++    virtual bool sizing() const { return false; }
+     virtual void write(const void * src, size_t size) = 0;
+     virtual void write_tensor(ggml_tensor * tensor, size_t offset, size_t size) = 0;
+ 
+diff -ruN a/src/llama-kv-cache-iswa.cpp b/src/llama-kv-cache-iswa.cpp
+--- a/src/llama-kv-cache-iswa.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-kv-cache-iswa.cpp	2026-12-26 06:02:40.123699340 +0900
+@@ -1,6 +1,7 @@
+ #include "llama-kv-cache-iswa.h"
+ 
+ #include "llama-impl.h"
++#include "llama-io.h"
+ #include "llama-batch.h"
+ #include "llama-model.h"
+ 
+@@ -26,9 +27,10 @@
+            llama_memory_t   mem_other,
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+-    const  layer_share_cb & share) :
++    const  layer_share_cb & share,
++            llama_kv_role   role) :
+     llama_kv_cache_iswa(model, no_alloc, model.hparams, type_k, type_v, v_trans, offload, swa_full, unified,
+-            kv_size, n_seq_max, n_ubatch, mem_other, filter, reuse, share) {
++            kv_size, n_seq_max, n_ubatch, mem_other, filter, reuse, share, role) {
+ }
+ 
+ llama_kv_cache_iswa::llama_kv_cache_iswa(
+@@ -47,7 +49,8 @@
+            llama_memory_t   mem_other,
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+-    const  layer_share_cb & share) : unified(unified) {
++    const  layer_share_cb & share,
++            llama_kv_role   role) : unified(unified) {
+ 
+     // chain filters
+     const layer_filter_cb filter_base = [&](int32_t il) {
+@@ -95,14 +98,14 @@
+     kv_base = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams, type_k, type_v,
+             v_trans, offload, unified, size_base, n_seq_max,
+-            0, LLAMA_SWA_TYPE_NONE, mem_other_base, filter_base, reuse, share);
++            0, LLAMA_SWA_TYPE_NONE, mem_other_base, filter_base, reuse, share, "", false, role);
+ 
+     LLAMA_LOG_INFO("%s: creating     SWA KV cache, size = %u cells\n", __func__, size_swa);
+ 
+     kv_swa = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams, type_k, type_v,
+             v_trans, offload, unified, size_swa, n_seq_max,
+-            hparams.n_swa, hparams.swa_type, mem_other_swa, filter_swa, reuse, share);
++            hparams.n_swa, hparams.swa_type, mem_other_swa, filter_swa, reuse, share, "", false, role);
+ }
+ 
+ void llama_kv_cache_iswa::clear(bool data) {
+@@ -111,12 +114,10 @@
+ }
+ 
+ bool llama_kv_cache_iswa::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
+-    bool res = true;
+-
+-    res = res & kv_base->seq_rm(seq_id, p0, p1);
+-    res = res & kv_swa ->seq_rm(seq_id, p0, p1);
+-
+-    return res;
++    if (!kv_base->seq_rm(seq_id, p0, p1)) {
++        return false;
++    }
++    return kv_swa->seq_rm(seq_id, p0, p1);
+ }
+ 
+ void llama_kv_cache_iswa::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) {
+@@ -127,6 +128,13 @@
+ void llama_kv_cache_iswa::seq_keep(llama_seq_id seq_id) {
+     kv_base->seq_keep(seq_id);
+     kv_swa ->seq_keep(seq_id);
++    if (kv_base->is_fermion_kv()) {
++        for (uint32_t s = 0; s < kv_swa->get_n_stream(); ++s) {
++            if (s != kv_swa->get_stream(seq_id)) {
++                kv_swa->seq_rm(s, -1, -1);
++            }
++        }
++    }
+ }
+ 
+ void llama_kv_cache_iswa::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) {
+@@ -260,8 +268,17 @@
+ }
+ 
+ void llama_kv_cache_iswa::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+-    kv_base->state_read(io, seq_id, flags);
+-    kv_swa ->state_read(io, seq_id, flags);
++    try {
++        kv_base->state_read(io, seq_id, flags);
++        kv_swa ->state_read(io, seq_id, flags);
++    } catch (...) {
++        io.discard();
++        if (!(flags & LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
++            kv_base->state_clear(seq_id);
++            kv_swa ->state_clear(seq_id);
++        }
++        throw;
++    }
+ }
+ 
+ llama_kv_cache * llama_kv_cache_iswa::get_base() const {
+diff -ruN a/src/llama-kv-cache-iswa.h b/src/llama-kv-cache-iswa.h
+--- a/src/llama-kv-cache-iswa.h	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-kv-cache-iswa.h	2026-12-26 05:58:14.160839971 +0900
+@@ -28,7 +28,8 @@
+                llama_memory_t   mem_other,
+         const layer_filter_cb & filter,
+         const  layer_reuse_cb & reuse,
+-        const  layer_share_cb & share);
++        const  layer_share_cb & share,
++            llama_kv_role   role = {});
+ 
+     llama_kv_cache_iswa(
+             const llama_model & model,
+@@ -46,7 +47,8 @@
+                llama_memory_t   mem_other,
+         const layer_filter_cb & filter,
+         const  layer_reuse_cb & reuse,
+-        const  layer_share_cb & share);
++        const  layer_share_cb & share,
++            llama_kv_role   role = {});
+ 
+     ~llama_kv_cache_iswa() = default;
+ 
+diff -ruN a/src/llama-kv-cache-msa.cpp b/src/llama-kv-cache-msa.cpp
+--- a/src/llama-kv-cache-msa.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-kv-cache-msa.cpp	2026-12-26 05:58:14.162329439 +0900
+@@ -24,7 +24,8 @@
+            llama_swa_type   swa_type,
+     const layer_filter_cb & filter,
+     const layer_filter_cb & filter_idx,
+-    const  layer_reuse_cb & reuse) :
++    const  layer_reuse_cb & reuse,
++            llama_kv_role   role) :
+     hparams_idx(model.hparams),
+     n_stream(unified ? 1 : n_seq_max), n_seq_max(n_seq_max),
+     n_swa(n_swa), swa_type(swa_type) {
+@@ -34,7 +35,7 @@
+     kv_base = std::make_unique<llama_kv_cache>(
+             model, no_alloc, model.hparams, type_k, type_v,
+             v_trans, offload, unified, kv_size, n_seq_max,
+-            n_swa, swa_type, nullptr, filter, reuse, nullptr);
++            n_swa, swa_type, nullptr, filter, reuse, nullptr, "", false, role);
+ 
+     // the MSA indexer uses a single key head per layer
+     std::fill(hparams_idx.n_head_kv_arr.begin(), hparams_idx.n_head_kv_arr.end(), 1);
+@@ -46,7 +47,7 @@
+     kv_idx = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams_idx, type_k, type_v,
+             v_trans, offload, unified, kv_size, n_seq_max,
+-            n_swa, swa_type, nullptr, filter_idx, reuse, nullptr);
++            n_swa, swa_type, nullptr, filter_idx, reuse, nullptr, "idx_", true, role);
+ }
+ 
+ void llama_kv_cache_msa::clear(bool data) {
+diff -ruN a/src/llama-kv-cache-msa.h b/src/llama-kv-cache-msa.h
+--- a/src/llama-kv-cache-msa.h	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-kv-cache-msa.h	2026-12-26 05:58:14.162207250 +0900
+@@ -27,7 +27,8 @@
+                llama_swa_type   swa_type,
+         const layer_filter_cb & filter,
+         const layer_filter_cb & filter_idx,
+-        const  layer_reuse_cb & reuse);
++        const  layer_reuse_cb & reuse,
++            llama_kv_role   role = {});
+ 
+     ~llama_kv_cache_msa() = default;
+ 
+diff -ruN a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+--- a/src/llama-kv-cache.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-kv-cache.cpp	2026-12-26 06:07:34.781627118 +0900
+@@ -1,4 +1,6 @@
+ #include "llama-kv-cache.h"
++#include "fermion_kv.h"
++#include <cstdlib>
+ 
+ #include "llama-impl.h"
+ #include "llama-io.h"
+@@ -14,6 +16,71 @@
+ #include <stdexcept>
+ #include <unordered_map>
+ 
++// Parse a two-digit key/value code-width profile (e.g. "32") or "off".
++static int fermion_kv_parse_profile(const char * env_name, const char * s) {
++    if (!s || !*s || !std::strcmp(s, "off")) return 0;
++    if (std::strlen(s) != 2 || s[0] < '2' || s[0] > '4' || s[1] < '2' || s[1] > '4') {
++        throw std::runtime_error(std::string(env_name) + " expects 'off' or two digits from 2 to 4, e.g. 32");
++    }
++    return (s[0] - '0') * 10 + (s[1] - '0');
++}
++
++static int fermion_kv_target_profile() {
++    return fermion_kv_parse_profile("FERMION_KV", std::getenv("FERMION_KV"));
++}
++
++// Draft contexts default to "off" so EAGLE-3, DFlash, MTP, CPU-offloaded, or non-FP16 drafts
++// keep standard KV cache without degrading acceptance rate or failing on incompatible models.
++// Supported values: "off" (default), "auto" (enable target profile if compatible, else standard KV),
++// "target" (require target profile on draft), or two digits e.g. "32".
++static int fermion_kv_draft_policy(int target_profile, bool & auto_fallback) {
++    auto_fallback = false;
++    const char * s = std::getenv("FERMION_KV_DRAFT");
++    if (!s || !*s || !std::strcmp(s, "off")) return 0;
++    if (!std::strcmp(s, "auto")) {
++        auto_fallback = true;
++        return target_profile;
++    }
++    if (!std::strcmp(s, "target")) {
++        return target_profile;
++    }
++    return fermion_kv_parse_profile("FERMION_KV_DRAFT", s);
++}
++
++static bool fermion_kv_fused_enabled() {
++    const char * s = std::getenv("FERMION_KV_FUSED");
++    if (!s || !*s || !std::strcmp(s, "1") || !std::strcmp(s, "on") || !std::strcmp(s, "true")) {
++        return true;
++    }
++    if (!std::strcmp(s, "0") || !std::strcmp(s, "off") || !std::strcmp(s, "false")) {
++        return false;
++    }
++    throw std::runtime_error("FERMION_KV_FUSED expects '1'|'on' (default) or '0'|'off'");
++}
++
++static int fermion_kv_configured_hold() {
++    const char * s = std::getenv("FERMION_KV_HOLD");
++    if (!s || !*s) return fermion_kv::default_hold;
++    char * endp = nullptr;
++    const long v = std::strtol(s, &endp, 10);
++    if (!endp || *endp != '\0' || v < fermion_kv::min_hold || v > fermion_kv::max_hold) {
++        throw std::runtime_error("FERMION_KV_HOLD expects an integer in [8, 128]");
++    }
++    return int(v);
++}
++
++static int32_t fermion_kv_configured_flags() {
++    const char * s = std::getenv("FERMION_KV_ALPHA");
++    if (!s || !*s || !std::strcmp(s, "1") || !std::strcmp(s, "1.0") ||
++            !std::strcmp(s, "std") || !std::strcmp(s, "stddev")) {
++        return 0;
++    }
++    if (!std::strcmp(s, "0.5") || !std::strcmp(s, "sqrt")) {
++        return fermion_kv::flag_sqrt_whiten;
++    }
++    throw std::runtime_error("FERMION_KV_ALPHA expects '1.0' (default) or '0.5'|'sqrt'");
++}
++
+ static bool ggml_is_power_of_2(int n) {
+     return (n & (n - 1)) == 0;
+ }
+@@ -80,7 +147,8 @@
+     const  layer_reuse_cb & reuse,
+     const  layer_share_cb & share,
+                const char * name_tag,
+-                     bool   is_indexer) :
++                     bool   is_indexer,
++            llama_kv_role   role) :
+     model(model), hparams(hparams), v_trans(v_trans),
+     n_seq_max(n_seq_max), n_stream(unified ? 1 : n_seq_max), n_swa(n_swa), is_indexer(is_indexer),
+     attn_rot_bufs(no_alloc), swa_type(swa_type), ctxs_bufs(no_alloc),
+@@ -99,6 +167,85 @@
+         }
+     }
+ 
++    const bool draft_ctx = role.is_draft || model.arch == LLM_ARCH_EAGLE3 || model.arch == LLM_ARCH_DFLASH;
++    bool draft_auto_fallback = false;
++    const int target_profile = fermion_kv_target_profile();
++    int profile = draft_ctx ? fermion_kv_draft_policy(target_profile, draft_auto_fallback) : target_profile;
++    const bool is_aux_cache = (n_swa != 0 || swa_type != LLAMA_SWA_TYPE_NONE || is_indexer || other != nullptr || share != nullptr);
++
++    const bool unsupported = model.arch == LLM_ARCH_DFLASH || model.arch == LLM_ARCH_MINIMAX_M3 ||
++                             model.arch == LLM_ARCH_QWEN4EXP || role.chained_mtp;
++    if (profile && unsupported && !is_indexer) {
++        if (!draft_auto_fallback) {
++            throw std::runtime_error("Fermion-KV does not support sparse attention, direct KV injection or chained MTP heads (" +
++                                     model.arch_name() + ")");
++        }
++        LLAMA_LOG_INFO("Fermion-KV: draft context (%s) incompatible with FERMION_KV_DRAFT=auto, using standard KV cache\n",
++                       model.arch_name().c_str());
++        profile = 0;
++    }
++
++    if (draft_ctx && !is_aux_cache && !profile && !draft_auto_fallback && target_profile) {
++        LLAMA_LOG_INFO("Fermion-KV: draft disabled, using standard KV cache\n");
++    }
++    if (profile && !is_aux_cache) {
++        const int     hold_cfg  = fermion_kv_configured_hold();
++        const int32_t flags_cfg = fermion_kv_configured_flags();
++
++        if (n_stream != n_seq_max) {
++            if (draft_auto_fallback) {
++                LLAMA_LOG_INFO("Fermion-KV: draft context (%s) uses unified multi-stream cache; using standard KV cache\n",
++                        model.arch_name().c_str());
++                profile = 0;
++            } else {
++                throw std::runtime_error("Fermion-KV requires non-unified per-stream KV cache when n_seq_max > 1 (disable -kvu / pass explicit -np N)");
++            }
++        } else if (!offload || v_trans || hparams.is_mla() || reuse ||
++                type_k != GGML_TYPE_F16 || type_v != GGML_TYPE_F16 ||
++                kv_size % fermion_kv::block || kv_size > (1u << 20)) {
++            if (draft_auto_fallback) {
++                LLAMA_LOG_INFO("Fermion-KV: draft context (%s) not eligible under FERMION_KV_DRAFT=auto; using standard KV cache\n",
++                        model.arch_name().c_str());
++                profile = 0;
++            } else {
++                throw std::runtime_error("Fermion-KV requires full-attention (non-MLA, non-KV-reuse) CUDA offload, -fa on, default f16 KV and aligned context <= 1M");
++            }
++        }
++
++        // Pre-check per-layer device & head geometry when auto-fallback is active
++        if (profile && draft_auto_fallback) {
++            for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
++                if (filter && !filter(il)) continue;
++                if (!hparams.has_kv(il) || (reuse && reuse(il) >= 0) || (share && share(il) >= 0)) continue;
++                const int d_k = hparams.n_embd_head_k(il);
++                const int d_v = hparams.n_embd_head_v(il);
++                const int h   = hparams.n_head_kv(il);
++                const uint32_t n_embd_k_gqa = hparams.n_embd_k_gqa(il);
++                const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
++                const char * dev_name = ggml_backend_dev_name(model.dev_layer(il));
++                if (std::strncmp(dev_name, "CUDA", 4) || d_k != d_v ||
++                        (d_k != 64 && d_k != 128 && d_k != 256) ||
++                        h < 1 || h > 256 ||
++                        uint32_t(d_k * h) != n_embd_k_gqa || uint32_t(d_v * h) != n_embd_v_gqa) {
++                    LLAMA_LOG_INFO("Fermion-KV: draft layer %u (%s, d_k=%d, d_v=%d, h=%d) not eligible under FERMION_KV_DRAFT=auto; using standard KV cache\n",
++                            il, dev_name, d_k, d_v, h);
++                    profile = 0;
++                    break;
++                }
++            }
++        }
++
++        if (profile) {
++            fkv_bits  = profile;
++            fkv_hold  = hold_cfg;
++            fkv_flags = flags_cfg;
++            fkv_fused = fermion_kv_fused_enabled();
++        }
++    } else if (profile && (n_swa != 0 || swa_type != LLAMA_SWA_TYPE_NONE)) {
++        LLAMA_LOG_INFO("Fermion-KV: keeping SWA cache (n_swa = %u) in %s/%s\n",
++                n_swa, ggml_type_name(type_k), ggml_type_name(type_v));
++    }
++
+     const uint32_t n_layer = hparams.n_layer_all;
+ 
+     // define a comparator for the buft -> ctx map to ensure that the order is well-defined:
+@@ -230,8 +377,34 @@
+         const bool has_k = true;
+         const bool has_v = !is_mla;
+ 
+-        ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_size, n_stream) : nullptr;
+-        ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_size, n_stream) : nullptr;
++        ggml_tensor * k;
++        ggml_tensor * v;
++        if (fkv_bits) {
++            const int d_k = hparams.n_embd_head_k(il);
++            const int d_v = hparams.n_embd_head_v(il);
++            const int h   = hparams.n_head_kv(il);
++            if (std::strncmp(dev_name, "CUDA", 4) || d_k != d_v ||
++                    (d_k != 64 && d_k != 128 && d_k != 256) ||
++                    h < 1 || h > 256 ||
++                    uint32_t(d_k * h) != n_embd_k_gqa || uint32_t(d_v * h) != n_embd_v_gqa) {
++                throw std::runtime_error("Fermion-KV requires full CUDA offload and head dimension 64/128/256 with d_k == d_v");
++            }
++            auto bank = [&](int bits) {
++                const size_t nbytes = fermion_kv::bytes(d_k, h, kv_size, bits, fkv_hold);
++                auto * t = ggml_new_tensor_2d(ctx, GGML_TYPE_I8, nbytes, n_stream);
++                t->op_params[11] = fkv_flags;
++                t->op_params[12] = fkv_hold;
++                t->op_params[13] = int32_t(kv_size);
++                t->op_params[14] = bits;
++                t->op_params[15] = fermion_kv::tag;
++                return t;
++            };
++            k = bank(fkv_bits / 10);
++            v = bank(fkv_bits % 10);
++        } else {
++            k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_size, n_stream) : nullptr;
++            v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_size, n_stream) : nullptr;
++        }
+ 
+         has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
+         has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
+@@ -240,8 +413,26 @@
+         std::vector<ggml_tensor *> v_stream;
+ 
+         for (uint32_t s = 0; s < n_stream; ++s) {
+-            k_stream.push_back(has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, kv_size, k->nb[1], s*k->nb[2]) : nullptr);
+-            v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_size, v->nb[1], s*v->nb[2]) : nullptr);
++            if (fkv_bits) {
++                auto * ks = ggml_view_1d(ctx, k, k->ne[0], s * k->nb[1]);
++                ks->op_params[11] = k->op_params[11];
++                ks->op_params[12] = k->op_params[12];
++                ks->op_params[13] = k->op_params[13];
++                ks->op_params[14] = k->op_params[14];
++                ks->op_params[15] = fermion_kv::tag;
++                k_stream.push_back(ks);
++
++                auto * vs = ggml_view_1d(ctx, v, v->ne[0], s * v->nb[1]);
++                vs->op_params[11] = v->op_params[11];
++                vs->op_params[12] = v->op_params[12];
++                vs->op_params[13] = v->op_params[13];
++                vs->op_params[14] = v->op_params[14];
++                vs->op_params[15] = fermion_kv::tag;
++                v_stream.push_back(vs);
++            } else {
++                k_stream.push_back(has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, kv_size, k->nb[1], s*k->nb[2]) : nullptr);
++                v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_size, v->nb[1], s*v->nb[2]) : nullptr);
++            }
+         }
+ 
+         map_layer_ids[il] = layers.size();
+@@ -249,6 +440,20 @@
+         layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
+     }
+ 
++    if (fkv_bits) {
++        if (layers.empty()) {
++            fkv_bits = 0;
++            LLAMA_LOG_WARN("Fermion-KV: no full-attention layers in this cache, disabling\n");
++        } else {
++            LLAMA_LOG_INFO("Fermion-KV (%s): K%d V%d, hold=%d, tail=%d, alpha=%s, %zu layers, %u stream(s), %.2f MiB persistent cache\n",
++                    draft_ctx ? "draft" : "target", fkv_bits/10, fkv_bits%10, fkv_hold,
++                    fermion_kv::tail_size(fkv_hold),
++                    (fkv_flags & fermion_kv::flag_sqrt_whiten) ? "0.5" : "1.0",
++                    layers.size(), n_stream,
++                    double(size_k_bytes() + size_v_bytes())/1048576.0);
++        }
++    }
++
+     if (reuse) {
+         LLAMA_LOG_DEBUG("%s: reusing layers:\n", __func__);
+ 
+@@ -425,6 +630,8 @@
+ }
+ 
+ void llama_kv_cache::clear(bool data) {
++    // All destinations are discarded. A start at zero resets the bank on the compute stream.
++    sc_info = {};
+     for (uint32_t s = 0; s < n_stream; ++s) {
+         v_cells[s].reset();
+         v_heads[s] = 0;
+@@ -455,16 +662,40 @@
+     }
+ 
+     if (seq_id >= 0) {
+-        auto & cells = v_cells[seq_to_stream[seq_id]];
+-        auto & head  = v_heads[seq_to_stream[seq_id]];
++        const uint32_t strm = seq_to_stream[seq_id];
++        auto & cells = v_cells[strm];
++        auto & head  = v_heads[strm];
++
++        if (is_fermion_kv()) {
++            const llama_pos pos_max = cells.seq_pos_max(seq_id);
++            if (pos_max >= 0 && p0 < p1 && p0 <= pos_max && p1 <= pos_max) {
++                // Fermion-KV only supports full clear or tail truncation [p0, end)
++                return false;
++            }
++        }
+ 
+         const uint32_t new_head = cells.seq_rm(seq_id, p0, p1);
+ 
+-        // If we freed up a slot, set head to it so searching can start there.
+-        if (new_head != cells.size() && new_head < head) {
++        if (is_fermion_kv()) {
++            head = cells.used_max_p1();
++        } else if (new_head != cells.size() && new_head < head) {
++            // If we freed up a slot, set head to it so searching can start there.
+             head = new_head;
+         }
+     } else {
++        if (is_fermion_kv()) {
++            for (uint32_t s = 0; s < n_stream; ++s) {
++                const auto & cells = v_cells[s];
++                const uint32_t used = cells.used_max_p1();
++                if (used > 0) {
++                    const llama_pos pos_max = cells.pos_get(used - 1);
++                    if (p0 < p1 && p0 <= pos_max && p1 <= pos_max) {
++                        return false;
++                    }
++                }
++            }
++        }
++
+         // match any sequence
+         for (uint32_t s = 0; s < n_stream; ++s) {
+             auto & cells = v_cells[s];
+@@ -484,8 +715,10 @@
+                 }
+             }
+ 
+-            // If we freed up a slot, set head to it so searching can start there.
+-            if (new_head != cells.size() && new_head < head) {
++            if (is_fermion_kv()) {
++                head = cells.used_max_p1();
++            } else if (new_head != cells.size() && new_head < head) {
++                // If we freed up a slot, set head to it so searching can start there.
+                 head = new_head;
+             }
+         }
+@@ -594,6 +827,16 @@
+ 
+     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+ 
++    if (is_fermion_kv() && n_stream > 1) {
++        for (uint32_t s = 0; s < n_stream; ++s) {
++            if (s != seq_to_stream[seq_id]) {
++                v_cells[s].reset();
++                v_heads[s] = 0;
++            }
++        }
++        return;
++    }
++
+     auto & cells = v_cells[seq_to_stream[seq_id]];
+     auto & head  = v_heads[seq_to_stream[seq_id]];
+ 
+@@ -607,8 +850,10 @@
+         }
+     }
+ 
+-    // If we freed up a slot, set head to it so searching can start there.
+-    if (new_head != cells.size() && new_head < head) {
++    if (is_fermion_kv()) {
++        head = cells.used_max_p1();
++    } else if (new_head != cells.size() && new_head < head) {
++        // If we freed up a slot, set head to it so searching can start there.
+         head = new_head;
+     }
+ }
+@@ -840,7 +1085,7 @@
+             auto & head  = v_heads[sinfo.strm[s]];
+ 
+             cells.set(sinfo.idxs[s], it->v_cells[s]);
+-            head = it->v_heads_old[s];
++            head = it->v_heads_old[fkv_bits ? sinfo.strm[s] : s];
+         }
+     }
+ 
+@@ -851,6 +1096,39 @@
+     return res;
+ }
+ 
++void llama_kv_cache::copy_streams(const stream_copy_info & copies) const {
++    const size_t n_copy = copies.ssrc.size();
++
++    for (size_t i = 0; i < n_copy; ++i) {
++        const auto ssrc = copies.ssrc[i];
++        const auto sdst = copies.sdst[i];
++
++        assert(ssrc < n_stream);
++        assert(sdst < n_stream);
++
++        LLAMA_LOG_DEBUG("%s: copying KV buffer: stream %d to stream %d\n", __func__, ssrc, sdst);
++
++        assert(ssrc != sdst);
++
++        for (uint32_t il = 0; il < layers.size(); ++il) {
++            const auto & layer = layers[il];
++
++            ggml_backend_tensor_copy(layer.k_stream[ssrc], layer.k_stream[sdst]);
++
++            if (layer.v_stream[ssrc]) {
++                ggml_backend_tensor_copy(layer.v_stream[ssrc], layer.v_stream[sdst]);
++            }
++        }
++    }
++}
++
++void llama_kv_cache::flush_stream_copies() const {
++    if (!sc_info.empty()) {
++        copy_streams(sc_info);
++        sc_info = {};
++    }
++}
++
+ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_copy_info & sc_info) {
+     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
+     if (other) {
+@@ -866,29 +1144,7 @@
+ 
+         llama_synchronize(lctx);
+ 
+-        const size_t n_copy = sc_info.ssrc.size();
+-
+-        for (size_t i = 0; i < n_copy; ++i) {
+-            const auto ssrc = sc_info.ssrc[i];
+-            const auto sdst = sc_info.sdst[i];
+-
+-            assert(ssrc < n_stream);
+-            assert(sdst < n_stream);
+-
+-            LLAMA_LOG_DEBUG("%s: copying KV buffer: stream %d to stream %d\n", __func__, ssrc, sdst);
+-
+-            assert(ssrc != sdst);
+-
+-            for (uint32_t il = 0; il < layers.size(); ++il) {
+-                const auto & layer = layers[il];
+-
+-                ggml_backend_tensor_copy(layer.k_stream[ssrc], layer.k_stream[sdst]);
+-
+-                if (layer.v_stream[ssrc]) {
+-                    ggml_backend_tensor_copy(layer.v_stream[ssrc], layer.v_stream[sdst]);
+-                }
+-            }
+-        }
++        copy_streams(sc_info);
+     }
+ 
+     if (do_shift) {
+@@ -1022,6 +1278,63 @@
+ 
+     res.resize(n_seqs);
+ 
++    if (is_fermion_kv()) {
++        if (!ubatch.pos || n_tokens == 0) {
++            return { };
++        }
++
++        for (uint32_t s = 0; s < n_seqs; ++s) {
++            const auto seq_id = ubatch.seq_id_unq[s];
++            const auto strm   = seq_to_stream[seq_id];
++
++            if (n_stream > 1) {
++                GGML_ASSERT(ubatch.n_seq_id[s*n_tokens]    == 1);
++                GGML_ASSERT(ubatch.seq_id  [s*n_tokens][0] == seq_id);
++            }
++
++            res.s0 = std::min<uint32_t>(res.s0, strm);
++            res.s1 = std::max<uint32_t>(res.s1, strm);
++
++            res.strm[s] = strm;
++            res.idxs[s].resize(n_tokens);
++
++            const auto & cells = v_cells[strm];
++            const llama_pos p0 = ubatch.pos[s*n_tokens];
++
++            if (p0 < 0 || uint64_t(p0) + n_tokens > cells.size()) {
++                return { };
++            }
++
++            // Fermion-KV requires every stream to hold a contiguous prefix [0, p0) before appending [p0, p0 + n_tokens)
++            if (cells.get_used() != uint32_t(p0) || cells.used_max_p1() != uint32_t(p0)) {
++                return { };
++            }
++
++            for (uint32_t i = 0; i < n_tokens; ++i) {
++                const uint32_t idx_tok = s*n_tokens + i;
++                const llama_pos pi = ubatch.pos[idx_tok];
++                if (pi != p0 + int32_t(i) ||
++                        ubatch.n_seq_id[idx_tok] != 1 ||
++                        ubatch.seq_id[idx_tok][0] != seq_id ||
++                        !cells.is_empty(uint32_t(pi))) {
++                    return { };
++                }
++                res.idxs[s][i] = uint32_t(pi);
++            }
++        }
++
++        if (res.s1 - res.s0 + 1 != n_seqs) {
++            return { };
++        }
++        for (uint32_t s = 0; s < n_seqs; ++s) {
++            if (uint32_t(res.strm[s]) != res.s0 + s) {
++                return { };
++            }
++        }
++
++        return res;
++    }
++
+     for (uint32_t s = 0; s < n_seqs; ++s) {
+         const auto seq_id = ubatch.seq_id_unq[s];
+ 
+@@ -1226,6 +1539,7 @@
+ }
+ 
+ bool llama_kv_cache::get_can_shift() const {
++    if (is_fermion_kv()) return false;
+     // Step35 uses per-layer RoPE dims; K-shift assumes a single global n_rot.
+     if (model.arch == LLM_ARCH_STEP35) {
+         return false;
+@@ -1268,6 +1582,10 @@
+     return layers[0].v->type;
+ }
+ 
++bool llama_kv_cache::is_fermion_kv() const {
++    return fkv_bits != 0;
++}
++
+ std::vector<uint32_t> llama_kv_cache::get_layer_ids() const {
+     std::vector<uint32_t> res;
+     res.reserve(layers.size());
+@@ -1377,7 +1695,7 @@
+ }
+ 
+ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
+-    if (n_stream != 1) {
++    if (n_stream != 1 || is_fermion_kv()) {
+         return 0;
+     }
+ 
+@@ -1411,6 +1729,18 @@
+ 
+     auto * k = layers[ikv].k;
+ 
++    if (is_fermion_kv()) {
++        const uint32_t ns = sinfo.s1 - sinfo.s0 + 1;
++        auto * view = ggml_view_2d(ctx, k, k->ne[0], ns, k->nb[1], sinfo.s0 * k->nb[1]);
++        view->op_params[10] = fkv_fused;
++        view->op_params[11] = k->op_params[11];
++        view->op_params[12] = k->op_params[12];
++        view->op_params[13] = k->op_params[13];
++        view->op_params[14] = k->op_params[14];
++        view->op_params[15] = fermion_kv::tag;
++        return view;
++    }
++
+     const uint64_t kv_size      = get_size();
+     const uint64_t n_embd_k_gqa = k->ne[0];
+ 
+@@ -1431,6 +1761,18 @@
+ 
+     auto * v = layers[ikv].v;
+ 
++    if (is_fermion_kv()) {
++        const uint32_t ns = sinfo.s1 - sinfo.s0 + 1;
++        auto * view = ggml_view_2d(ctx, v, v->ne[0], ns, v->nb[1], sinfo.s0 * v->nb[1]);
++        view->op_params[10] = fkv_fused;
++        view->op_params[11] = v->op_params[11];
++        view->op_params[12] = v->op_params[12];
++        view->op_params[13] = v->op_params[13];
++        view->op_params[14] = v->op_params[14];
++        view->op_params[15] = fermion_kv::tag;
++        return view;
++    }
++
+     const uint64_t kv_size      = get_size();
+     const uint64_t n_embd_v_gqa = v->ne[0];
+ 
+@@ -1624,6 +1966,29 @@
+     GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
+     int64_t * data = (int64_t *) dst->data;
+ 
++    if (is_fermion_kv()) {
++        const uint32_t ns    = sinfo.n_stream();
++        const uint32_t n_tps = sinfo.size();
++        if (!ubatch->pos || !n_tps || sinfo.s1 - sinfo.s0 + 1 != ns) {
++            throw std::runtime_error("Fermion-KV requires contiguous streams and positions");
++        }
++        for (uint32_t s = 0; s < ns; ++s) {
++            const uint32_t strm = sinfo.strm[s];
++            const llama_pos * p = ubatch->pos + s * n_tps;
++            if (strm != sinfo.s0 + s || p[0] < 0 ||
++                    uint64_t(p[0]) + n_tps > get_size() ||
++                    uint64_t(p[0]) + n_tps != v_cells[strm].get_used() ||
++                    uint64_t(p[0]) + n_tps != v_cells[strm].used_max_p1()) {
++                throw std::runtime_error("Fermion-KV requires a contiguous sequence starting at zero");
++            }
++            for (uint32_t i = 0; i < n_tps; ++i) {
++                if (p[i] != p[0] + int32_t(i) || sinfo.idxs[s][i] != uint32_t(p[i])) {
++                    throw std::runtime_error("Fermion-KV requires linear contiguous positions (gaps, reordered slots, or multi-branch tree verification are unsupported)");
++                }
++            }
++        }
++    }
++
+     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
+         const int64_t offs = sinfo.strm[s]*get_size();
+ 
+@@ -2120,7 +2485,9 @@
+                 ggml_tensor * shift,
+                 ggml_tensor * rot,
+                    uint32_t   il) const {
+-    const llama_rope_params rp = is_indexer ? model.get_rope_params_indexer(cparams, il) : model.get_rope_params(cparams, il);
++    // MSA uses the main cache RoPE. Hybrid indexer keys are unrotated.
++    const bool lightning = is_indexer && model.arch != LLM_ARCH_MINIMAX_M3 && hparams.rope_type != LLAMA_ROPE_TYPE_NONE;
++    const llama_rope_params rp = lightning ? model.get_rope_params_indexer(cparams, il) : model.get_rope_params(cparams, il);
+ 
+     const auto rope_type = rp.type == LLAMA_ROPE_TYPE_MROPE || rp.type == LLAMA_ROPE_TYPE_IMROPE
+                                 // @ngxson : this is a workaround
+@@ -2242,6 +2609,10 @@
+         return;
+     }
+ 
++    // Data saves synchronize the context. Size queries must not touch the device.
++    if (!io.sizing()) {
++        flush_stream_copies();
++    }
+     io.write(&n_stream, sizeof(n_stream));
+ 
+     for (uint32_t s = 0; s < n_stream; ++s) {
+@@ -2300,7 +2671,7 @@
+         }
+ 
+         state_write_meta(io, cr, seq_id);
+-        state_write_data(io, cr);
++        state_write_data(io, cr, flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE);
+     }
+ }
+ 
+@@ -2340,45 +2711,44 @@
+         throw std::runtime_error("n_stream mismatch");
+     }
+ 
+-    // a whole-context restore replaces every stream, so the cache is emptied once here
+-    // clear() resets all streams at once, so doing it per stream below would keep only the last one
++    // A valid empty snapshot also replaces the destination.
+     if (seq_id == -1) {
+         clear(true);
++    } else {
++        flush_stream_copies();
++        seq_rm(seq_id, -1, -1);
+     }
+ 
+-    for (uint32_t s = 0; s < n_stream; ++s) {
+-        uint32_t cell_count;
+-        io.read(&cell_count, sizeof(cell_count));
+-
+-        if (cell_count == 0) {
+-            // a mirrored cache must be empty here as well, or the two no longer agree cell for cell
+-            if (sinfos_in && !(*sinfos_in)[s].empty()) {
+-                throw std::runtime_error("failed to restore kv cache: mirrored cache holds cells this one does not");
++    try {
++        bool restored = false;
++        for (uint32_t s = 0; s < n_stream; ++s) {
++            uint32_t cell_count;
++            io.read(&cell_count, sizeof(cell_count));
++            if (cell_count == 0) {
++                if (sinfos_in && !(*sinfos_in)[s].empty()) {
++                    throw std::runtime_error("failed to restore kv cache: mirrored cache holds cells this one does not");
++                }
++                continue;
+             }
+-            continue;
+-        }
+-
+-        const uint32_t strm = seq_id == -1 ? s : seq_to_stream[seq_id];
+-
+-        slot_info sinfo;
+ 
+-        bool res = true;
+-        res = res && state_read_meta(io, strm, cell_count, sinfo, seq_id, sinfos_in ? &(*sinfos_in)[s] : nullptr);
+-
+-        try {
+-            res = res && state_read_data(io, strm, cell_count, sinfo);
+-        } catch (...) {
+-            res = false;
+-        }
+-
+-        if (!res) {
+-            state_clear(seq_id, strm, sinfo);
+-            throw std::runtime_error("failed to restore kv cache");
+-        }
+-
+-        if (sinfos_out) {
+-            (*sinfos_out)[s] = sinfo;
+-        }
++            if (seq_id != -1 && restored) {
++                throw std::runtime_error("single sequence spans multiple streams");
++            }
++            const uint32_t strm = seq_id == -1 ? s : seq_to_stream[seq_id];
++            slot_info sinfo;
++            if (!state_read_meta(io, strm, cell_count, sinfo, seq_id, sinfos_in ? &(*sinfos_in)[s] : nullptr) ||
++                !state_read_data(io, strm, cell_count, sinfo)) {
++                throw std::runtime_error("failed to restore kv cache");
++            }
++            restored = true;
++            if (sinfos_out) {
++                (*sinfos_out)[s] = std::move(sinfo);
++            }
++        }
++    } catch (...) {
++        io.discard();
++        state_clear(seq_id);
++        throw;
+     }
+ }
+ 
+@@ -2415,7 +2785,69 @@
+     }
+ }
+ 
+-void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t & cr) const {
++void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t & cr, bool on_device) const {
++    if (is_fermion_kv()) {
++        if (cr.data.size() != 1 || cr.data[0].first != 0) {
++            throw std::runtime_error("Fermion-KV state_write_data requires a contiguous prefix starting at cell 0");
++        }
++        const uint32_t cell_count = cr.data[0].second;
++        const uint32_t header[] = {
++            uint32_t(fermion_kv::tag),
++            uint32_t(fkv_bits),
++            cell_count,
++            uint32_t(layers.size()),
++            uint32_t(fkv_hold),
++            uint32_t(fkv_flags),
++        };
++        io.write(header, sizeof(header));
++        for (const auto & l : layers) {
++            const int d = hparams.n_embd_head_k(l.il);
++            const int h = hparams.n_head_kv(l.il);
++            auto write_bank = [&](ggml_tensor * bank, int bits) {
++                using namespace fermion_kv;
++                const uint64_t size = bytes_for_cells(d, h, cell_count, bits, fkv_hold);
++                io.write(&size, sizeof(size));
++                Header hdr{};
++                if (!io.sizing()) {
++                    ggml_backend_tensor_get(bank, &hdr, 0, sizeof(hdr));
++                    const Header saved = snapshot_header(hdr, cell_count, fkv_hold);
++                    if (hdr.end < int(cell_count) || hdr.n_sealed < saved.n_sealed ||
++                            !valid_snapshot(saved, cell_count, fkv_hold, fkv_flags)) {
++                        throw std::runtime_error("Fermion-KV bank does not cover the saved prefix");
++                    }
++                    hdr = saved;
++                }
++                io.write(&hdr, sizeof(hdr));
++                // Private device checkpoints keep one fixed-size tensor copy per bank.
++                if (io.sizing() || on_device) {
++                    io.write_tensor(bank, sizeof(hdr), size - sizeof(hdr));
++                    return;
++                }
++
++                size_t offset = sizeof(hdr);
++                auto write_range = [&](size_t count, bool live) {
++                    if (live && count) {
++                        io.write_tensor(bank, offset, count);
++                    } else {
++                        static const uint8_t zeros[4096] = {};
++                        for (size_t i = 0; i < count; i += sizeof(zeros)) {
++                            io.write(zeros, std::min(count - i, sizeof(zeros)));
++                        }
++                    }
++                    offset += count;
++                };
++                snapshot_raw_ranges(hdr, fkv_hold, [&](int, int rows, bool live) {
++                    write_range(size_t(rows) * d * h * 2, live);
++                });
++                const size_t used = bytes_for_blocks(d, h, hdr.n_sealed, bits, fkv_hold);
++                write_range(used - offset, true);
++                write_range(size - offset, false);
++            };
++            write_bank(l.k_stream[cr.strm], fkv_bits / 10);
++            write_bank(l.v_stream[cr.strm], fkv_bits % 10);
++        }
++        return;
++    }
+     const auto & cells = v_cells[cr.strm];
+ 
+     const uint32_t v_trans = this->v_trans ? 1 : 0;
+@@ -2527,8 +2959,6 @@
+             return false;
+         }
+ 
+-        seq_rm(dest_seq_id, -1, -1);
+-
+         llama_batch_allocr balloc(hparams.n_pos_per_embd());
+ 
+         llama_ubatch ubatch = balloc.ubatch_reserve(cell_count, 1);
+@@ -2548,7 +2978,7 @@
+             io.read(&pos,      sizeof(pos));
+             io.read(&n_seq_id, sizeof(n_seq_id));
+ 
+-            if (n_seq_id != 1) {
++            if (n_seq_id != 1 || (is_fermion_kv() && pos != (llama_pos) i)) {
+                 LLAMA_LOG_ERROR("%s: invalid seq_id-agnostic kv cell\n", __func__);
+                 return false;
+             }
+@@ -2657,6 +3087,9 @@
+             io.read(&pos,      sizeof(pos));
+             io.read(&n_seq_id, sizeof(n_seq_id));
+ 
++            if (is_fermion_kv() && (n_seq_id != 1 || pos != (llama_pos) i)) {
++                return false;
++            }
+             cells.pos_set(i, pos);
+ 
+             if (has_cell_ext()) {
+@@ -2673,6 +3106,10 @@
+                     LLAMA_LOG_ERROR("%s: invalid seq_id, %d is out of range [0, %u)\n", __func__, seq_id, n_seq_max);
+                     return false;
+                 }
++                if (is_fermion_kv() && seq_to_stream[seq_id] != strm) {
++                    LLAMA_LOG_ERROR("%s: Fermion-KV state restore requires contiguous positions starting at zero\n", __func__);
++                    return false;
++                }
+ 
+                 cells.seq_add(i, seq_id);
+             }
+@@ -2688,13 +3125,63 @@
+             sinfo.idxs[0][i] = i;
+         }
+ 
+-        head = 0;
++        head = is_fermion_kv() ? cell_count : 0;
+     }
+ 
+     return true;
+ }
+ 
+ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo) {
++    if (is_fermion_kv()) {
++        uint32_t header[6];
++        io.read(header, sizeof(header));
++        if (header[0] != uint32_t(fermion_kv::tag) ||
++                header[1] != uint32_t(fkv_bits) ||
++                header[2] != cell_count ||
++                header[3] != uint32_t(layers.size()) ||
++                header[4] != uint32_t(fkv_hold) ||
++                header[5] != uint32_t(fkv_flags)) {
++            LLAMA_LOG_ERROR("%s: Fermion-KV state header mismatch\n", __func__);
++            return false;
++        }
++        if (cell_count > get_size() ||
++                sinfo.n_stream() != 1 || uint32_t(sinfo.strm[0]) != strm ||
++                sinfo.size() != cell_count || !sinfo.is_contiguous() || sinfo.head() != 0) {
++            LLAMA_LOG_ERROR("%s: Fermion-KV state restore requires contiguous prefix slots [0, %u)\n", __func__, cell_count);
++            return false;
++        }
++        fermion_kv::Header expected{};
++        for (const auto & l : layers) {
++            const int d = hparams.n_embd_head_k(l.il);
++            const int h = hparams.n_head_kv(l.il);
++            auto read_bank = [&](ggml_tensor * bank, int bits) {
++                uint64_t size;
++                io.read(&size, sizeof(size));
++                if (size != fermion_kv::bytes_for_cells(d, h, cell_count, bits, fkv_hold) || size > ggml_nbytes(bank)) {
++                    return false;
++                }
++                fermion_kv::Header hdr;
++                io.read(&hdr, sizeof(hdr));
++                if (!fermion_kv::valid_snapshot(hdr, cell_count, fkv_hold, fkv_flags) ||
++                        (expected.end && expected.raw_lo != hdr.raw_lo)) {
++                    return false;
++                }
++                expected = hdr;
++                io.read_tensor(bank, sizeof(hdr), size - sizeof(hdr));
++                return true;
++            };
++            if (!read_bank(l.k_stream[strm], fkv_bits / 10) || !read_bank(l.v_stream[strm], fkv_bits % 10)) {
++                LLAMA_LOG_ERROR("%s: invalid Fermion-KV bank header or size\n", __func__);
++                return false;
++            }
++        }
++        // Commit the common layout only after checking every K and V bank.
++        for (const auto & l : layers) {
++            ggml_backend_tensor_set(l.k_stream[strm], &expected, 0, sizeof(expected));
++            ggml_backend_tensor_set(l.v_stream[strm], &expected, 0, sizeof(expected));
++        }
++        return true;
++    }
+     auto & cells = v_cells[strm];
+ 
+     // batch the scatter reads per contiguous run of destination indices
+@@ -2872,6 +3359,7 @@
+ 
+     GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+ 
++    flush_stream_copies();
+     const uint32_t strm = seq_to_stream[seq_id];
+ 
+     const auto & cells = v_cells[strm];
+@@ -2901,6 +3389,16 @@
+ 
+     seq_rm(seq_id, -1, -1);
+ 
++    if (is_fermion_kv()) {
++        for (const auto & l : layers) {
++            llama_clear_tensor_data(l.k_stream[strm], 0, ggml_nbytes(l.k_stream[strm]));
++            if (l.v_stream[strm]) {
++                llama_clear_tensor_data(l.v_stream[strm], 0, ggml_nbytes(l.v_stream[strm]));
++            }
++        }
++        return;
++    }
++
+     // zero the K/V data of the failed restore attempt - the attention can still read the data of free cells
+     if (sinfo.empty() || sinfo.size() == 0) {
+         return;
+@@ -2981,7 +3479,7 @@
+     n_kv = kv->get_size();
+ 
+     // worst case for graph reservation, only a unified cache splits into per-sequence lists
+-    n_kv_rows = kv->get_n_stream() == 1 ? n_kv : 0;
++    n_kv_rows = (kv->get_n_stream() == 1 && !kv->is_fermion_kv()) ? n_kv : 0;
+ 
+     const uint32_t n_stream = kv->get_n_stream();
+ 
+@@ -3067,6 +3565,10 @@
+     return kv->type_v();
+ }
+ 
++bool llama_kv_cache_context::is_fermion_kv() const {
++    return kv->is_fermion_kv();
++}
++
+ ggml_tensor * llama_kv_cache_context::get_k(ggml_context * ctx, int32_t il) const {
+     return kv->get_k(ctx, il, n_kv, sinfos[i_cur]);
+ }
+diff -ruN a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+--- a/src/llama-kv-cache.h	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-kv-cache.h	2026-12-26 06:01:47.962361631 +0900
+@@ -116,7 +116,8 @@
+         // a model can hold more than one cache, so the tensor names have to stay unique
+                  const char *   name_tag = "",
+         // lightning indexer keys are rotated with the indexer RoPE parameters
+-                       bool   is_indexer = false);
++                       bool   is_indexer = false,
++            llama_kv_role   role = {});
+ 
+     ~llama_kv_cache() = default;
+ 
+@@ -166,6 +167,8 @@
+     ggml_type type_k() const;
+     ggml_type type_v() const;
+ 
++    bool is_fermion_kv() const;
++
+     std::vector<uint32_t> get_layer_ids() const;
+     ggml_tensor * get_k_storage(int32_t il) const;
+ 
+@@ -294,6 +297,16 @@
+ 
+     const bool is_indexer = false;
+ 
++    // Per-instance Fermion-KV state (allows target, draft, and SWA caches to configure independently)
++    int     fkv_bits  = 0;
++    int     fkv_hold  = 64;
++    int32_t fkv_flags = 0;
++
++    bool fkv_fused = true;
++
++    void copy_streams(const stream_copy_info & copies) const;
++    void flush_stream_copies() const;
++
+     // env: LLAMA_ATTN_ROT_DISABLE
+     uint32_t n_rot_k = 0;
+     uint32_t n_rot_v = 0;
+@@ -335,7 +348,7 @@
+     std::vector<uint32_t> seq_to_stream;
+ 
+     // pending stream copies that will be applied during the next update
+-    stream_copy_info sc_info;
++    mutable stream_copy_info sc_info;
+ 
+     std::vector<kv_layer> layers;
+ 
+@@ -366,7 +379,7 @@
+     };
+ 
+     void state_write_meta(llama_io_write_i & io, const cell_ranges_t & cr, llama_seq_id seq_id = -1) const;
+-    void state_write_data(llama_io_write_i & io, const cell_ranges_t & cr) const;
++    void state_write_data(llama_io_write_i & io, const cell_ranges_t & cr, bool on_device) const;
+ 
+     // sinfo_in, when set, replaces the find_slot call: the cells are given by the caller
+     bool state_read_meta(llama_io_read_i & io, uint32_t strm, uint32_t cell_count,       slot_info & sinfo, llama_seq_id dest_seq_id = -1, const slot_info * sinfo_in = nullptr);
+@@ -423,6 +436,8 @@
+     ggml_type type_k() const;
+     ggml_type type_v() const;
+ 
++    bool is_fermion_kv() const;
++
+     // get views of the current state of the cache
+     ggml_tensor * get_k(ggml_context * ctx, int32_t il) const;
+     ggml_tensor * get_v(ggml_context * ctx, int32_t il) const;
+diff -ruN a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
+--- a/src/llama-memory-hybrid-idx.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-memory-hybrid-idx.cpp	2026-12-26 05:58:14.161747117 +0900
+@@ -38,14 +38,15 @@
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+     const layer_filter_cb & filter_recr,
+-    const layer_filter_cb & filter_idx) :
++    const layer_filter_cb & filter_idx,
++            llama_kv_role   role) :
+     llama_memory_hybrid(
+         model,
+         no_alloc,
+         type_k, type_v, v_trans, kv_size, n_swa, swa_type,
+         type_r, type_s, rs_size,
+         n_seq_max, n_rs_seq, offload, unified,
+-        filter_attn, filter_recr),
++        filter_attn, filter_recr, role),
+     hparams_idx(model.hparams),
+     mem_idx(filter_idx == nullptr ? nullptr : [&] {
+         // MQA with a single key head of indexer_head_size, as llama_kv_cache_dsa shapes its own
+@@ -67,7 +68,7 @@
+         return new llama_kv_cache(
+             model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
+             kv_size, n_seq_max, n_swa, swa_type,
+-            nullptr, filter_idx, nullptr, nullptr, "idx_");
++            nullptr, filter_idx, nullptr, nullptr, "idx_", true, role);
+     }()) {}
+ 
+ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
+diff -ruN a/src/llama-memory-hybrid-idx.h b/src/llama-memory-hybrid-idx.h
+--- a/src/llama-memory-hybrid-idx.h	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-memory-hybrid-idx.h	2026-12-26 05:58:14.161598219 +0900
+@@ -39,7 +39,8 @@
+     const layer_filter_cb & filter_attn,
+     const layer_filter_cb & filter_recr,
+                             /* the indexer cache exists only if this is given */
+-    const layer_filter_cb & filter_idx);
++    const layer_filter_cb & filter_idx,
++            llama_kv_role   role = {});
+ 
+     // Defined out of line because kpool_layout is incomplete here.
+     ~llama_memory_hybrid_idx();
+diff -ruN a/src/llama-memory-hybrid-iswa.cpp b/src/llama-memory-hybrid-iswa.cpp
+--- a/src/llama-memory-hybrid-iswa.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-memory-hybrid-iswa.cpp	2026-12-26 05:58:14.162040113 +0900
+@@ -29,7 +29,8 @@
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+-    const layer_filter_cb & filter_recr) :
++    const layer_filter_cb & filter_recr,
++            llama_kv_role   role) :
+     hparams(model.hparams),
+     mem_attn(new llama_kv_cache_iswa(
+         model,
+@@ -48,7 +49,8 @@
+             [&](int32_t il) { return !hparams.is_recr(il); }
+             : filter_attn,
+         nullptr,
+-        nullptr
++        nullptr,
++        role
+     )),
+     mem_recr(new llama_memory_recurrent(
+         model,
+diff -ruN a/src/llama-memory-hybrid-iswa.h b/src/llama-memory-hybrid-iswa.h
+--- a/src/llama-memory-hybrid-iswa.h	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-memory-hybrid-iswa.h	2026-12-26 05:58:14.161923345 +0900
+@@ -39,7 +39,8 @@
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn = nullptr,
+-    const layer_filter_cb & filter_recr = nullptr);
++    const layer_filter_cb & filter_recr = nullptr,
++            llama_kv_role   role = {});
+ 
+     ~llama_memory_hybrid_iswa() = default;
+ 
+diff -ruN a/src/llama-memory-hybrid.cpp b/src/llama-memory-hybrid.cpp
+--- a/src/llama-memory-hybrid.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-memory-hybrid.cpp	2026-12-26 05:58:14.161419572 +0900
+@@ -29,7 +29,8 @@
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+-    const layer_filter_cb & filter_recr) :
++    const layer_filter_cb & filter_recr,
++            llama_kv_role   role) :
+     hparams(model.hparams),
+     mem_attn(new llama_kv_cache(
+         model,
+@@ -49,7 +50,10 @@
+             [&](int32_t il) { return !hparams.is_recr(il); }
+             : filter_attn,
+         nullptr,
+-        nullptr
++        nullptr,
++        "",
++        false,
++        role
+     )),
+     mem_recr(new llama_memory_recurrent(
+         model,
+diff -ruN a/src/llama-memory-hybrid.h b/src/llama-memory-hybrid.h
+--- a/src/llama-memory-hybrid.h	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-memory-hybrid.h	2026-12-26 05:58:14.161224385 +0900
+@@ -39,7 +39,8 @@
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn = nullptr,
+-    const layer_filter_cb & filter_recr = nullptr);
++    const layer_filter_cb & filter_recr = nullptr,
++            llama_kv_role   role = {});
+ 
+     ~llama_memory_hybrid() = default;
+ 
+diff -ruN a/src/llama-memory.h b/src/llama-memory.h
+--- a/src/llama-memory.h	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-memory.h	2026-12-26 05:58:14.156863789 +0900
+@@ -29,6 +29,12 @@
+ 
+     // only simulate the memory allocations
+     bool no_alloc;
++    bool is_draft;
++};
++
++struct llama_kv_role {
++    bool is_draft = false;
++    bool chained_mtp = false;
+ };
+ 
+ // the tensor contexts and backend buffers of a memory instance
+diff -ruN a/src/llama-model.cpp b/src/llama-model.cpp
+--- a/src/llama-model.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/src/llama-model.cpp	2026-12-26 05:58:14.164060283 +0900
+@@ -2967,6 +2967,11 @@
+ 
+ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+     llama_memory_i * res;
++    const bool mtp = params.ctx_type == LLAMA_CONTEXT_TYPE_MTP;
++    const llama_kv_role role = {
++        params.is_draft || mtp || cparams.ctx_other != nullptr || arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH,
++        mtp && hparams.n_layer_nextn > 1 && cparams.ctx_other == nullptr,
++    };
+ 
+     // the non-causal LFM2 and LFM3 decision graphs read the whole prompt in one batch, nothing is kept
+     if (arch == LLM_ARCH_LFM2 && !hparams.causal_attn && hparams.n_layer_decision > 0) {
+@@ -3020,7 +3025,8 @@
+                         hparams.swa_type,
+                         nullptr,
+                         filter_idx,
+-                        nullptr);
++                        nullptr,
++                        role);
+             } break;
+         case LLM_ARCH_GLM_DSA:
+         case LLM_ARCH_DEEPSEEK32:
+@@ -3048,7 +3054,8 @@
+                             nullptr,
+                             filter,
+                             nullptr,
+-                            nullptr);
++                            nullptr,
++                            "", false, role);
+                 } else {
+                     // Main context: DSA cache for the trunk layers only - the nextn
+                     // layer(s) are never attended by the trunk graph.
+@@ -3143,7 +3150,8 @@
+                     /* unified           */ cparams.kv_unified,
+                     /* filter_attn       */ std::move(filter_attn),
+                     /* filter_recr       */ std::move(filter_recr),
+-                    /* filter_idx        */ std::move(filter_idx));
++                    /* filter_idx        */ std::move(filter_idx),
++                    role);
+             } break;
+         case LLM_ARCH_HY_V4:
+             {
+@@ -3165,7 +3173,8 @@
+                             nullptr,
+                             nullptr,
+                             nullptr,
+-                            nullptr);
++                            nullptr,
++                            "", false, role);
+                 } else {
+                     // only "full" layers own an indexer, so the shared layers need no indexer cache
+                     llama_kv_cache::layer_filter_cb filter_lid = [&](uint32_t il) { return hparams.is_indexer_full(il); };
+@@ -3212,7 +3221,8 @@
+                             nullptr,
+                             filter,
+                             nullptr,
+-                            nullptr);
++                            nullptr,
++                            "", false, role);
+                 } else {
+                     // main context: DSA cache for the trunk full-attention layers plus a window-sized SWA cache
+                     llama_kv_cache::layer_filter_cb filter_mla = nullptr;
+@@ -3263,7 +3273,8 @@
+                             nullptr,
+                             filter_mtp,
+                             nullptr,
+-                            nullptr);
++                            nullptr,
++                            role);
+                 } else {
+                     res = new llama_kv_cache_dsv4(
+                             *this,
+@@ -3303,7 +3314,8 @@
+                             nullptr,
+                             nullptr,
+                             nullptr,
+-                            nullptr);
++                            nullptr,
++                            role);
+                     break;
+                 }
+             }
+@@ -3408,7 +3420,8 @@
+                             /* offload           */ cparams.offload_kqv,
+                             /* unified           */ cparams.kv_unified,
+                             /* filter_attn       */ std::move(filter_attn),
+-                            /* filter_recr       */ std::move(filter_recr));
++                            /* filter_recr       */ std::move(filter_recr),
++                            role);
+                     } else if (needs_mem_idx) {
+                         // sparse attention over a per-token indexer cache, in its own memory type
+                         res = new llama_memory_hybrid_idx(
+@@ -3429,7 +3442,8 @@
+                             /* unified           */ cparams.kv_unified,
+                             /* filter_attn       */ std::move(filter_attn),
+                             /* filter_recr       */ std::move(filter_recr),
+-                            /* filter_idx        */ std::move(filter_idx));
++                            /* filter_idx        */ std::move(filter_idx),
++                            role);
+                     } else {
+                         res = new llama_memory_hybrid(
+                             /* model             */ *this,
+@@ -3448,7 +3462,8 @@
+                             /* offload           */ cparams.offload_kqv,
+                             /* unified           */ cparams.kv_unified,
+                             /* filter_attn       */ std::move(filter_attn),
+-                            /* filter_recr       */ std::move(filter_recr));
++                            /* filter_recr       */ std::move(filter_recr),
++                            /* role              */ role);
+                     }
+                 } else {
+                     llama_kv_cache::layer_filter_cb filter = nullptr;
+@@ -3506,7 +3521,8 @@
+                                     mem_other,
+                                     filter,
+                                     reuse,
+-                                    share);
++                                    share,
++                                    role);
+                         } else {
+                             res = new llama_kv_cache_iswa(
+                                     *this,
+@@ -3523,7 +3539,8 @@
+                                     nullptr,
+                                     filter,
+                                     reuse,
+-                                    share);
++                                    share,
++                                    role);
+                         }
+                     } else {
+                         GGML_ASSERT(!hparams.is_swa_any());
+@@ -3544,7 +3561,10 @@
+                                 nullptr,
+                                 filter,
+                                 nullptr,
+-                                nullptr);
++                                nullptr,
++                                "",
++                                false,
++                                role);
+                     }
+                 }
+             }
+diff -ruN a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+--- a/tools/server/server-context.cpp	2026-11-20 16:51:41.000000000 +0900
++++ b/tools/server/server-context.cpp	2026-12-26 06:10:34.495965370 +0900
+@@ -1155,6 +1155,8 @@
+ 
+     void destroy() {
+         spec.reset();
++        params_base.speculative.draft.ctx_tgt = nullptr;
++        params_base.speculative.draft.ctx_dft = nullptr;
+         spec_init.reset();
+ 
+         ctx_dft   = nullptr;
+@@ -1437,7 +1439,7 @@
+         // the helper only knows about the built-in video decoder
+         mtmd_cap.video = mtmd_cap.video || (mtmd_cap.vision && init_opt.video_params.decoder != nullptr);
+ 
+-        if (!llama_memory_can_shift(llama_get_memory(ctx_tgt))) {
++        if (!common_memory_can_shift(ctx_tgt, ctx_dft)) {
+             if (params_base.ctx_shift) {
+                 params_base.ctx_shift = false;
+                 SRV_WRN("%s\n", "ctx_shift is not supported by this context, it will be disabled");
+@@ -1532,6 +1534,8 @@
+         if (spec) {
+             SRV_TRC("%s", "speculative decoding context initialized\n");
+         } else {
++            params_base.speculative.draft.ctx_tgt = nullptr;
++            params_base.speculative.draft.ctx_dft = nullptr;
+             spec_init.reset();
+             ctx_dft   = nullptr;
+             model_dft = nullptr;
+@@ -4093,7 +4097,7 @@
+                                 const auto n_cache_reuse = slot.task->params.n_cache_reuse;
+ 
+                                 const bool can_cache_reuse =
+-                                    llama_memory_can_shift(llama_get_memory(ctx_tgt)) &&
++                                    common_memory_can_shift(ctx_tgt, ctx_dft) &&
+                                     !slot.prompt.tokens.has_mtmd;
+ 
+                                 if (!can_cache_reuse && n_cache_reuse > 0) {

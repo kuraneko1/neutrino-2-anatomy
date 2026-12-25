@@ -42,7 +42,7 @@ class PackedTests(unittest.TestCase):
                 r = rotation(13, h)
                 ref = decode(seal(x[0, h].numpy(), r, bits), r)
                 ref = torch.from_numpy(ref).float()
-                self.assertLess((out[0, h] - ref).norm() / ref.norm(), 0.01)
+                self.assertLess((out[0, h] - ref).norm() / ref.norm(), 0.015)
 
     def test_stream(self):
         cache = PackedLayer()

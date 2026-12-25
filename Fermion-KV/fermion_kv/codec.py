@@ -111,25 +111,32 @@ class Packed:
         ids = sum(x[..., j, :] << j for j in range(self.bits))
         c = levels[ids.transpose(-1, -2).reshape(batch, heads, blocks, -1, dim).long()]
         z = _hadamard(c * self.gain.float()) * _signs(self.layer, heads, dim, device)
-        return (self.mean.float() + self.scale.float() * z).flatten(2, 3).to(self.dtype)
+        out = (self.mean.float() + self.scale.float() * z).flatten(2, 3)
+        return out.clamp(-65504.0, 65504.0).to(self.dtype)
 
 
-def pack(x, bits=3, *, layer=0, block=128):
-    """Pack complete time blocks. The input should contain finite values in FP16 range."""
+def pack(x, bits=3, *, layer=0, block=128, alpha=1.0):
+    """Pack complete blocks. Saturate to the FP16 range and propagate NaNs."""
     _validate(x)
     if bits not in _LEVELS or block not in (64, 128) or x.shape[2] % block:
         raise ValueError("Use 2, 3 or 4 bits and complete blocks of 64 or 128 tokens")
+    if alpha not in (1.0, 0.5):
+        raise ValueError("alpha must be 1.0 (stddev) or 0.5 (sqrt stddev)")
     b, h, t, d = x.shape
     values, cuts = _tables(bits, x.device)
-    y = x.half().float().reshape(b, h, t // block, block, d)
-    mean = y.mean(-2, keepdim=True).half()
-    var = y.square().mean(-2, keepdim=True) - mean.float().square()
-    scale = (var.clamp_min(0) + 1e-8).sqrt().half()
+    y = x.float().clamp(-65504.0, 65504.0).half().float().reshape(b, h, t // block, block, d)
+    mean = y.mean(-2, keepdim=True).clamp(-65504.0, 65504.0).half()
+    # Two-pass variance around FP16-rounded mean avoids catastrophic cancellation on
+    # large-DC-bias channels and prevents scale underflow / rms(z) FP16 overflow.
+    var = (y - mean.float()).square().mean(-2, keepdim=True)
+    sigma = (var + 1e-8).sqrt().clamp_min(1e-4)
+    scale_f = sigma.sqrt() if alpha == 0.5 else sigma
+    scale = scale_f.clamp_max(65504.0).half().float().clamp_min(1e-4).half()
     z = (y - mean.float()) / scale.float()
-    norm = _rms(z).half().float()
+    norm = _rms(z).clamp_max(65504.0).half().float()
     r = _hadamard(z * _signs(layer, h, d, x.device) / norm.clamp_min(1e-6))
     ids = torch.bucketize(r.contiguous(), cuts, right=True)
-    gain = (norm / _rms(values[ids])).half()
+    gain = (norm / _rms(values[ids])).clamp_max(65504.0).half()
     # Four bytes per bit plane. Within each byte the lowest lane comes first.
     u = (
         ids.to(torch.uint8)
@@ -147,7 +154,9 @@ def pack(x, bits=3, *, layer=0, block=128):
 class PackedLayer:
     """Append-only inference cache for one layer. Keeps a dense prefix and unsealed tail."""
 
-    def __init__(self, layer=0, key_bits=3, value_bits=2, block=128, prefix=4, hold=8):
+    def __init__(
+        self, layer=0, key_bits=3, value_bits=2, block=128, prefix=4, hold=8, alpha=1.0
+    ):
         if (
             key_bits not in _LEVELS
             or value_bits not in _LEVELS
@@ -155,11 +164,14 @@ class PackedLayer:
             or min(prefix, hold) < 0
         ):
             raise ValueError("Invalid KV layout")
+        if alpha not in (1.0, 0.5):
+            raise ValueError("alpha must be 1.0 (stddev) or 0.5 (sqrt stddev)")
         self.layer = layer
         self.bits = (key_bits, value_bits)
         self.block = block
         self.prefix = prefix
         self.hold = hold
+        self.alpha = alpha
         self.reset()
 
     def reset(self):
@@ -222,6 +234,7 @@ class PackedLayer:
                     self.bits[i],
                     layer=self.layer,
                     block=self.block,
+                    alpha=self.alpha,
                 )
                 if start < stop
                 else None
