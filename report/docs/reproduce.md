@@ -4,7 +4,7 @@
 
 **Terms**　[Revision](glossary.md#pin) · [HTTP Range](glossary.md#range) · [SHA-256](glossary.md#hash) · [Kernel](glossary.md#kernel) · [PTX and SASS](glossary.md#kerneltools) · [GGUF](glossary.md#gguf) · [KV cache](glossary.md#kv)
 
-Run from the repository root. Use the same activated Python environment and shell throughout. Sections 1 and 2 need no model files.
+From the repository root, run `cd report` first. Use the same activated Python environment and shell throughout. Sections 1 and 2 need no model files.
 
 ## 1. Offline tests
 

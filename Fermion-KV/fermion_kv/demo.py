@@ -1,4 +1,4 @@
-"""Run with python -m kvpack.demo. No model or downloads required."""
+"""Run with python -m fermion_kv.demo. No model or downloads required."""
 
 import torch
 

@@ -6,21 +6,31 @@ import tempfile
 from pathlib import Path
 
 import torch
-
-from .codec import pack
+from fermion_kv import pack
 
 
 def main():
-    src = Path(__file__).resolve().parent
+    patch = Path(__file__).resolve().parents[1] / "llama.cpp.patch"
     torch.manual_seed(4070)
     with tempfile.TemporaryDirectory() as directory:
+        subprocess.run(
+            [
+                "git",
+                "apply",
+                "--include=ggml/include/fermion_kv.h",
+                "--include=ggml/src/ggml-cuda/fermion_kv.cuh",
+                str(patch),
+            ],
+            cwd=directory,
+            check=True,
+        )
         path = Path(directory) / "test.cu"
         path.write_text("""
-#include "kvpack.cuh"
+#include "fermion_kv.cuh"
 extern "C" int invoke(void *bank, const float *x, const int64_t *pos,half *view,
                       int heads,int n,int dim,int bits,void *stream){
-    kvpack::Args a={(unsigned char *)bank,x,pos,view,heads,n,17};
-    kvpack::launch(a,1024,dim,bits,(cudaStream_t)stream);
+    fermion_kv::Args a={(unsigned char *)bank,x,pos,view,heads,n,17};
+    fermion_kv::launch(a,1024,dim,bits,(cudaStream_t)stream);
     return cudaGetLastError();
 }
 """)
@@ -35,7 +45,8 @@ extern "C" int invoke(void *bank, const float *x, const int64_t *pos,half *view,
                 "--shared",
                 "-Xcompiler=-fPIC",
                 "-arch=" + arch,
-                "-I" + str(src),
+                "-I" + str(path.parent / "ggml/include"),
+                "-I" + str(path.parent / "ggml/src/ggml-cuda"),
                 str(path),
                 "-o",
                 str(so),

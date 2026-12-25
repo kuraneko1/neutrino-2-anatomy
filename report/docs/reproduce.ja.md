@@ -4,7 +4,7 @@
 
 **用語**　[固定版](glossary.ja.md#pin) · [HTTP Range](glossary.ja.md#range) · [SHA-256](glossary.ja.md#hash) · [カーネル](glossary.ja.md#kernel) · [PTX と SASS](glossary.ja.md#kerneltools) · [GGUF](glossary.ja.md#gguf) · [KV キャッシュ](glossary.ja.md#kv)
 
-リポジトリ直下で実行する。以降は同じシェルと Python 環境を使う。手順 1 と 2 には重みが不要。
+リポジトリ直下で最初に `cd report` を実行する。以降は同じシェルと Python 環境を使う。手順 1 と 2 には重みが不要。
 
 ## 1. オフラインテスト
 

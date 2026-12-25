@@ -1,12 +1,15 @@
 """Optional CPU tests. They do not download model weights."""
 
 import importlib.util
+import sys
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "report"))
 
 if importlib.util.find_spec("torch"):
     import torch
-
-    from kvpack import PackedLayer, pack
+    from fermion_kv import PackedLayer, pack
 else:
     torch = None
 
@@ -75,9 +78,8 @@ class PackedTests(unittest.TestCase):
         importlib.util.find_spec("transformers"), "optional Transformers adapter"
     )
     def test_llama(self):
+        from fermion_kv.hf import make_cache
         from transformers import LlamaConfig, LlamaForCausalLM
-
-        from kvpack.hf import make_cache
 
         config = LlamaConfig(
             vocab_size=256,

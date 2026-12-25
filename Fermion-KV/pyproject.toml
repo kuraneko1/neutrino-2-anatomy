@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "neutrino-anatomy-kvpack"
+name = "fermion-kv"
 version = "0.1.0"
-description = "Reference implementation of streaming, blockwise low-bit KV storage"
+description = "Unofficial PyTorch implementation of Fermion-KV for inference"
 requires-python = ">=3.10"
 dependencies = ["torch>=2.3"]
 license = {file = "LICENSE"}
@@ -14,8 +14,4 @@ license = {file = "LICENSE"}
 hf = ["transformers==5.27.1"]
 
 [tool.setuptools]
-packages = ["kvpack"]
-package-dir = {kvpack = "."}
-
-[tool.setuptools.package-data]
-kvpack = ["*.cuh", "*.h", "*.patch", "apply.sh"]
+packages = ["fermion_kv"]

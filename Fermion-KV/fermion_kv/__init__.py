@@ -1,4 +1,4 @@
-"""Packed KV for inference. Import kvpack.hf only when using Transformers."""
+"""Packed KV for inference. Import fermion_kv.hf only when using Transformers."""
 
 from .codec import Packed, PackedLayer, pack
 
