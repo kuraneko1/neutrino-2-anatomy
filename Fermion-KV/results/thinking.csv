@@ -49,7 +49,7 @@ Q8_0,MATH-500,182,4076,57,635,yes,stop,correct,pass,
 Q8_0,MATH-500,116,4077,49,1043,yes,stop,correct,pass,
 Q8_0,MATH-500,334,4078,56,2520,yes,stop,correct,pass,
 Q8_0,MATH-500,226,4079,51,3215,yes,stop,incorrect,wrong,
-Q8_0,MATH-500,108,4080,110,11691,yes,stop,correct,pass,
+Q8_0,MATH-500,108,4080,110,11691,yes,stop,incorrect,invalid,
 Q8_0,MATH-500,304,4081,59,2976,yes,stop,correct,pass,
 Q8_0,MATH-500,346,4082,58,2659,yes,stop,correct,pass,
 Q8_0,MATH-500,405,4083,55,666,yes,stop,correct,pass,
@@ -186,7 +186,7 @@ Q4_1,HumanEval,56,4093,130,2869,yes,stop,incorrect,AssertionError,fail
 Q4_1,HumanEval,104,4094,153,3040,yes,stop,incorrect,NameError,fail
 Q4_1,HumanEval,73,4095,195,9100,yes,stop,correct,pass,pass
 Q4_1,HumanEval,105,4096,317,2834,yes,stop,incorrect,KeyError,fail
-Q4_1,HumanEval,70,4097,162,1354,yes,stop,incorrect,no-pass(137),fail
+Q4_1,HumanEval,70,4097,162,1354,yes,stop,incorrect,MemoryError,fail
 Q4_1,HumanEval,90,4098,162,1602,yes,stop,incorrect,AssertionError,fail
 Q4_1,HumanEval,65,4099,124,12023,yes,stop,incorrect,SyntaxError,fail
 Q4_1,HumanEval,26,4100,122,3127,yes,stop,incorrect,AssertionError,fail

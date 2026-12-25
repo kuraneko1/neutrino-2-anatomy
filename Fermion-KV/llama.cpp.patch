@@ -75,7 +75,7 @@ diff -ruN a/common/speculative.cpp b/common/speculative.cpp
      std::string model_path;
 diff -ruN a/ggml/include/fermion_kv.h b/ggml/include/fermion_kv.h
 --- a/ggml/include/fermion_kv.h	1970-01-01 09:00:00.000000000 +0900
-+++ b/ggml/include/fermion_kv.h	2026-12-26 06:01:47.962145073 +0900
++++ b/ggml/include/fermion_kv.h	2026-12-26 07:10:45.527218161 +0900
 @@ -0,0 +1,146 @@
 +// SPDX-License-Identifier: MIT
 +#pragma once
@@ -119,7 +119,7 @@ diff -ruN a/ggml/include/fermion_kv.h b/ggml/include/fermion_kv.h
 +//   - Prefix [0, min(end, prefix)) is exact FP16 in raw[0..prefix-1].
 +//   - Sealed blocks [0, n_sealed) cover [prefix, prefix + n_sealed * block).
 +//   - Raw ring buffer holds valid FP16 rows for all t in [raw_lo, end), where
-+//     raw_lo = max(prefix, end - tail_size(hold)) <= prefix + n_sealed * block.
++//     max(prefix, end - tail_size(hold)) <= raw_lo <= prefix + n_sealed * block.
 +struct alignas(16) Header {
 +    int32_t end;      // current valid sequence length in tokens (0 when empty/cleared)
 +    int32_t raw_lo;   // lowest t >= prefix whose FP16 row in raw[] is intact
@@ -225,8 +225,8 @@ diff -ruN a/ggml/include/fermion_kv.h b/ggml/include/fermion_kv.h
 +} // namespace fermion_kv
 diff -ruN a/ggml/src/ggml-cuda/fermion_kv.cuh b/ggml/src/ggml-cuda/fermion_kv.cuh
 --- a/ggml/src/ggml-cuda/fermion_kv.cuh	1970-01-01 09:00:00.000000000 +0900
-+++ b/ggml/src/ggml-cuda/fermion_kv.cuh	2026-12-26 06:02:40.124531020 +0900
-@@ -0,0 +1,647 @@
++++ b/ggml/src/ggml-cuda/fermion_kv.cuh	2026-12-26 07:10:45.568217370 +0900
+@@ -0,0 +1,649 @@
 +// SPDX-License-Identifier: MIT
 +// Dense attention input is transient. The only persistent state is the per-stream byte bank.
 +//
@@ -625,10 +625,12 @@ diff -ruN a/ggml/src/ggml-cuda/fermion_kv.cuh b/ggml/src/ggml-cuda/fermion_kv.cu
 +    const int       tail_v        = tail_size(a.hold);
 +    const Header    prev          = read_header_for_start(bank_s, start);
 +    const int       intact_sealed = logical_sealed(prev, start, a.hold);
++    const int       base_raw_lo   = max(prefix, end - tail_v);
++    const int       intact_end    = prefix + intact_sealed * block;
 +
 +    Header * hdr  = reinterpret_cast<Header *>(bank_s);
 +    hdr->end      = end;
-+    hdr->raw_lo   = max(prefix, end - tail_v);
++    hdr->raw_lo   = prev.raw_lo > base_raw_lo ? max(base_raw_lo, intact_end) : base_raw_lo;
 +    hdr->n_sealed = max(intact_sealed, sealed_blocks(end, a.hold));
 +    hdr->flags    = a.use_sqrt_whiten ? flag_sqrt_whiten : 0;
 +}

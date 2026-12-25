@@ -74,6 +74,18 @@ class PackedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PackedLayer().update(x, x[:, :, :42])
 
+    def test_large_offset_two_pass(self):
+        # High-DC, small-variance channel where one-pass E[x^2] - E[x]^2 suffers cancellation
+        # and collapses scale to the 1e-4 floor, overflowing norm in FP16.
+        x = (50.0 + torch.randn(1, 2, 128, 128) * 0.05).half().float()
+        centered = x - x.mean(-2, keepdim=True)
+        for bits in (2, 3, 4):
+            y = pack(x, bits, layer=0)
+            rec = y.unpack()
+            self.assertTrue(torch.isfinite(rec).all())
+            self.assertGreater(float(y.scale.min()), 0.01)
+            self.assertLess((rec - x).norm() / centered.norm(), {2: 0.45, 3: 0.30, 4: 0.20}[bits])
+
     @unittest.skipUnless(
         importlib.util.find_spec("transformers"), "optional Transformers adapter"
     )

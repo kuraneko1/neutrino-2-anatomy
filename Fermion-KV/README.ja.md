@@ -36,7 +36,7 @@ FERMION_KV=42 scratch/build/bin/llama-server -m "$MODEL" \
 | `FERMION_KV_DRAFT` | `off` | 投機的デコードのドラフトモデルへの適用（`off` / `auto` / `target` / `32` 等） |
 | `FERMION_KV_ALPHA` | `1.0` | 標準化の指数（`0.5` または `sqrt` で `√σ` 白色化） |
 
-**対応範囲**　全履歴 Attention（および ISWA / Hybrid モデルのフル Attention 層）、CUDA 全層配置、Flash Attention、ヘッド次元 64・128・256、KV ヘッド最大 256。**プロンプトキャッシュ（`--cache-prompt`）、RAM キャッシュ（`--cache-ram`）、チェックポイント（`--ctx-checkpoints`）、並列会話（`-np > 1`、非統一ストリーム）、線形ドラフタ（`ngram-*`・`draft-simple` 等）** に対応しています。コンテキストシフトとツリー型ドラフタは非対応です。
+**対応範囲**　因果 Attention を使う全履歴モデル（および ISWA / Hybrid モデルのフル Attention 層）、CUDA 全層配置、Flash Attention、K/V 同次元（ヘッド次元 64・128・256）、KV ヘッド最大 256、ストリームあたりコンテキスト長が 128 の倍数かつ最大 1,048,576。MLA・KV 層再利用（KV reuse）・明示的 `kq_b`・コンテキストシフト・ツリー型ドラフタは非対応です。**プロンプトキャッシュ（`--cache-prompt`）、RAM キャッシュ（`--cache-ram`）、チェックポイント（`--ctx-checkpoints`）、並列会話（`-np > 1`、非統一ストリーム）、線形ドラフタ（`ngram-*`・`draft-simple` 等）** に対応しています。
 
 <a name="python"></a>
 ## PyTorch で試す
@@ -78,7 +78,7 @@ with torch.inference_mode():
     result = model(input_ids=token, cache=cache, use_cache=True)
 ```
 
-固定バッチの逐次推論向けです。ビームの並べ替え、学習、オフロードには未対応。`nbytes` は保持するテンソルの容量です。
+固定バッチの逐次推論向けです。ビームの並べ替え、学習、オフロードには未対応。Python 版 `PackedLayer` の既定は `hold=8` です（CUDA 版の既定 `FERMION_KV_HOLD=64` とは異なります）。`nbytes` は保持するテンソルの容量です。
 
 </details>
 
@@ -91,15 +91,15 @@ with torch.inference_mode():
 4. 等間隔ではない 4・8・16 個の候補に丸めてビット列に詰め、復元用のゲイン係数をトークンごとに保存する。
 5. decode 時は融合 Split-K カーネルで圧縮状態のまま Attention を計算する（prefill 時は一時バッファへ展開して標準 Flash Attention を利用）。
 
-圧縮済み1成分あたりの補助データは `32 / ブロック長 + 16 / ヘッド次元` ビット。ブロック長128・ヘッド次元128の K4/V2 なら **4.375 / 2.375 ビット**、K3/V2 なら **3.375 / 2.375 ビット**。[計算式](../report/docs/kv.ja.md)
+圧縮済み1成分あたりの補助データは `32 / ブロック長 + 16 / ヘッド次元` ビット。ブロック長128・ヘッド次元128の K4/V2 なら **4.375 / 2.375 ビット**、K3/V2 なら **3.375 / 2.375 ビット**。なお、下の数式リンクは本家 Metal の1パス分散の解析記録であり、本移植版（CUDA / PyTorch）では大オフセット時の桁落ちを防ぐため中心化2パス分散を採用しています。
 
-[PyTorch コード](fermion_kv/codec.py) · [CUDA パッチ](llama.cpp.patch) · [数式](../report/docs/kv.ja.md)
+[PyTorch コード](fermion_kv/codec.py) · [CUDA パッチ](llama.cpp.patch) · [本家 Metal の計算式](../report/docs/kv.ja.md)
 
 <a name="results"></a>
 <a name="thinking"></a>
 ## Qwen3-0.6B の実測（RTX 4070・思考オン）
 
-重みは [Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a) に固定し、KV キャッシュ形式だけを変えて **すべて同じ RTX 4070（フル GPU）** で測定しました。標準形式（`FP16`・`Q8_0`・`ValueだけQ4_0`・`Q5_0`・`Q4_1`・`Q4_0`）はパッチなしの標準 llama.cpp b12568 です。
+重みは [Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a) に固定し、KV キャッシュ形式だけを変えて同じ RTX 4070 上で測定しました（思考オン8設定はすべてフル GPU）。標準形式（`FP16`・`Q8_0`・`ValueだけQ4_0`・`Q5_0`・`Q4_1`・`Q4_0`）はパッチなしの標準 llama.cpp b12568 です。
 
 ### 1. 思考オンの数学と Python（出力上限 32,768 トークン）
 
@@ -108,7 +108,7 @@ with torch.inference_mode():
 | KV 形式 | 常駐KV（40,960枠） | 数学（MATH-500） | 数学未完了 | Python（HumanEval） | Python未完了 | EvalPlus |
 |---|---:|---:|---:|---:|---:|---:|
 | FP16 | 4,480.00 MiB | 19/20 (95.0%) | 0 | 10/19 (52.6%) | 1 | 9/19 |
-| Q8_0 | 2,380.00 MiB | 17/20 (85.0%) | 0 | 14/20 (70.0%) | 0 | 12/20 |
+| Q8_0 | 2,380.00 MiB | 16/20 (80.0%) | 0 | 14/20 (70.0%) | 0 | 12/20 |
 | ValueだけQ4_0（K=FP16） | 2,870.00 MiB | 19/20 (95.0%) | 0 | 11/20 (55.0%) | 0 | 9/20 |
 | Q5_0（標準5bit） | 1,540.00 MiB | 19/20 (95.0%) | 0 | 11/19 (57.9%) | 1 | 10/19 |
 | Q4_1（標準4bit・両端） | 1,400.00 MiB | 14/19 (73.7%) | 1 | 7/18 (38.9%) | 2 | 6/18 |
@@ -135,22 +135,22 @@ with torch.inference_mode():
 | Q4_1（標準4bit・両端） | 33.8557 | +87.59% | 31.4668 | +79.37% |
 | Q4_0（標準4bit） | 104.2047 | +477.38% | 86.7996 | +394.78% |
 
-- **32K 窓（`-c 32768`）**：後半 16,384〜32,767 番目（9窓・147,447トークン）を採点。すべての予測が少なくとも 16K トークンの圧縮済み KV を参照します。
-- **`K4/V2` は `Q5_0` より 38% 小さい容量で、32K 窓の PPL 悪化が `Q5_0` の約 1/4（+0.65% vs +2.38%）** に収まっています。一方、`K3/V2` は 4K 窓（+1.47%）から 32K 窓（+4.48%）で劣化が広がるため、長文脈・長い思考には `K4/V2` が安全です。
+- **32K 窓（`-c 32768`）**：各窓の後半、0始まり位置 16,385〜32,767（9窓・147,447トークン）を採点。すべての予測が少なくとも 16K トークンの先行文脈を参照します。
+- **`K4/V2` は 32K 窓でも `Q5_0` より約 37% 省メモリ（40,960枠では 38% 省メモリ）で、PPL 悪化が `Q5_0` の約 1/4（+0.65% vs +2.38%）** に収まっています。一方、`K3/V2` は 4K 窓（+1.47%）から 32K 窓（+4.48%）で劣化が広がるため、長文脈・長い思考には `K4/V2` が安全です。
 
 <a name="why-q4"></a>
 ### 3. なぜ標準 `Q4_0` だけここまで壊れるのか（原因の事実確認）
 
-`Q4_0` の崩壊はバグ（CUDA / Flash Attention）ではなく、**Qwen3-0.6B の浅い層（特に第0層）の Key の分布**と **`Q4_0` の丸め方式**が噛み合った結果です（CPU 実行や `-fa off` でも同じ崩壊が再現します）。
+`Q4_0` の崩壊はバグ（CUDA / Flash Attention）ではなく、**Qwen3-0.6B の浅い層（特に第0層）の Key の分布**と **`Q4_0` の丸め方式**が噛み合った結果です（CPU 実行や `K=Q4_0 / V=FP16` での `-fa off` でも同じ崩壊が再現します）。
 
-1. **壊れているのは 100% Key 側（Value は無傷）**
-   - `ValueだけQ4_0` は 32K 窓 PPL **+0.04%**、思考オン数学 **19/20** とほぼ無傷です。
-   - 実際のテンソルを測ると、Value は128成分中の最大/中央値が **2.5〜3.7倍** なのに対し、第0層の Key には他が `1.3` 程度のところに **`291`（最大157倍）の突出成分** があり、しかもエネルギーの **90〜97% が全トークン共通の定数オフセット** です。
+1. **崩壊の大部分は Key 側（Value 単独の影響はごく軽微）**
+   - `ValueだけQ4_0` は 32K 窓 PPL **+0.04%**、4K 窓 **+0.20%**、思考オン数学 **19/20** と影響はごく小さい一方、Key だけ `Q4_0` にすると 4K 窓で `82.40` まで崩れます。
+   - 実際のテンソルを測ると、Value は128成分中の最大/中央値 RMS が **2.5〜3.7倍** なのに対し、第0層の Key は 8ヘッド平均で **157倍**（最大ヘッド H2 では中央値 `1.3` に対して `291`＝約 **224倍**）の突出成分があり、しかもエネルギーの **90〜97% が全トークン共通の定数オフセット** です。
 2. **全28層のうち「第0層の Key たった1層」が主犯**
    - 標準 `Q4_0` はチャンネルごとの平均引きや標準化をしないため、巨大成分に合わせて目盛りが広がり、第0層では **37% のチャンネルで「量子化ノイズ > 元の信号」** になります。
    - さらに `Q4_0` の16段階は `-8 〜 +7` と左右で1段非対称なため、Hadamard 回転後に左右対称（±両端）に並ぶブロックで `+7` 側が毎トークン頭打ち（クリッピング）されます。
 
-以下は、標準 `llama.cpp` b12568（RTX 4070・WikiText-2 4K窓・全73区間・Value は FP16 固定）で直接確認した因果テストです。
+以下は、llama.cpp b12568 に診断用の一時変更（層別の K キャッシュ型切替、および `Q4_0` 量子化スケール `d = amax / 7` への変更）を加えて RTX 4070 で確認した因果テストです（WikiText-2 4K窓・全73区間・Value は FP16 固定）。
 
 | Key の設定（Value はすべて FP16） | PPL（全73区間） | FP16 比 | 意味 |
 |---|---:|---:|---|
@@ -168,11 +168,11 @@ with torch.inference_mode():
 <details>
 <summary>測定条件と採点方法</summary>
 
-- **環境**：RTX 4070（12 GB・`sm_89`）、CUDA 12.9、重みは [Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a)。全8設定ともフル GPU（`-ngl 99`・`-fa on`）で実行。標準 `Q4_0` はパッチなし b12568 の専用 Flash Attention カーネル（`GGML_CUDA_FA_QUANTS=q4_0-q4_0;f16-f16`、フォールバック警告なし）を使用。
-- **思考オン設定**：`-c 40960`、最大出力 `32,768` トークン（思考込み）、`--reasoning on --reasoning-format deepseek`、温度 0.6、top-p 0.95、top-k 20、min-p 0、シード 4070〜4109（全設定共通・プロンプトキャッシュなし）。思考オン表の `K4/V2`（961.19 MiB）・`K3/V2`（821.19 MiB）は `hold=8` 時の実測値。現行パッチの既定 `FERMION_KV_HOLD=64` では末尾保護領域が112トークン増えるため常駐容量が約 12.3 MiB 増えます（`FERMION_KV_HOLD=8` で同容量にできます）。
-- **[MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500)**：整数解の問題を難度ごとに4問ずつ計20問。最後の枠内（なければ最後の数値）を厳密照合。
+- **環境**：RTX 4070（12 GB・`sm_89`）、CUDA 12.9、重みは [Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a)。思考オン8設定はすべてフル GPU（`-ngl 99`・`-fa on`）で実行。標準 `Q4_0` はパッチなし b12568 の専用 Flash Attention カーネル（`GGML_CUDA_FA_QUANTS=q4_0-q4_0;f16-f16`、フォールバック警告なし）を使用。
+- **思考オン設定とパッチ版**：`-c 40960`、最大出力 `32,768` トークン（思考込み）、`--reasoning on --reasoning-format deepseek`、温度 0.6、top-p 0.95、top-k 20、min-p 0、シード 4070〜4109（全設定共通・プロンプトキャッシュなし）。表の `K4/V2`（961.19 MiB）・`K3/V2`（821.19 MiB）および PPL 表の Fermion-KV 行は commit `b13d068` 相当のパッチ（FP16 展開・1パス分散・`hold=8`）で測定しています。現行パッチは融合 decode・中心化2パス分散・既定 `FERMION_KV_HOLD=64`（40,960枠で常駐容量が約 12.3 MiB 増加、`FERMION_KV_HOLD=8` で同容量）へ更新されており、冒頭8区間での融合 vs 展開 PPL は小数第4位まで一致を確認済みです。
+- **[MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500)**：整数解の問題を難度ごとに4問ずつ計20問。ネスト波括弧に対応した抽出で最後の `\boxed{...}` 内（なければ最後の数値）を厳密照合。
 - **[HumanEval](https://github.com/openai/human-eval)**：20問。Markdown の囲みだけを除き、隔離環境で標準テストおよび [EvalPlus](https://github.com/evalplus/evalplus) 追加テストを実行。
-- **PPL**：[WikiText-2 raw](https://huggingface.co/datasets/ggml-org/ci/blob/main/wikitext-2-raw-v1.zip) を使用。32K 窓は `-c 32768`（9窓・後半 16K〜32K 位置・147,447トークン）、4K 窓は `-c 4096`（73区間・後半 2K〜4K 位置・149,431トークン）。32K 窓のうち 2.4 GiB 空き枠を超えた `FP16`・`Q8_0`・`ValueだけQ4_0` は `-nkvo`（重み GPU・KV ホスト配置、2区間比較でフル GPU と小数第4位まで一致を確認済み）で測定。
+- **PPL**：[WikiText-2 raw](https://huggingface.co/datasets/ggml-org/ci/blob/main/wikitext-2-raw-v1.zip) を使用。32K 窓は `-c 32768`（9窓・0始まり位置 16,385〜32,767・147,447トークン）、4K 窓は `-c 4096`（73区間・後半 2K〜4K 位置・149,431トークン）。32K 窓のうち当時空き VRAM 2.4 GiB を超えた `FP16`・`Q8_0`・`ValueだけQ4_0` は `-nkvo`（重み GPU・KV ホスト配置、冒頭2区間比較でフル GPU と小数第4位まで一致を確認済み）で測定。
 
 </details>
 
@@ -183,9 +183,11 @@ with torch.inference_mode():
 python3 -m pip install numpy ./Fermion-KV
 python3 -m unittest discover -s Fermion-KV/tests -v
 python3 Fermion-KV/tests/test_cuda.py
+# パッチ適用サーバー起動中のスモーク確認:
+python3 Fermion-KV/tests/smoke.py --port 8080
 ```
 
-`test_cuda.py` はヘッド次元（64/128/256）・ビット幅（2/3/4）・`hold`（8/64/128）・`alpha`（1.0/0.5）の全18通りで、2ストリーム並列・展開版および融合 Split-K Attention・巻き戻し・FP16 飽和・NaN 伝播を PyTorch 参照実装と照合します。
+`test_cuda.py` は3組の（ヘッド次元, `hold`）= `(64,8)/(128,64)/(256,128)` × 3ビット幅（2/3/4）× 2 `alpha`（1.0/0.5）の18ケースに加え、非対称 `K4/V2`・`K3/V2` の GQA 融合 Attention および長巻き戻し（`800 → 150 → 196`）での二重量子化防止回帰テストを実行します。
 
 </details>
 
