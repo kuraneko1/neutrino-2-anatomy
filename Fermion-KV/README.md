@@ -108,6 +108,38 @@ K4/V2 cut persistent KV memory by **75.3%**. It answered 238 of 512 reading ques
 
 </details>
 
+<a name="thinking"></a>
+### Math and Python with thinking on
+
+Each mode received the same 20 math problems and 20 Python tasks. Scores show correct answers over completed responses. An unfinished response has no grade.
+
+| KV | Math | Unfinished | Python | Unfinished |
+|---|---:|---:|---:|---:|
+| FP16 | 18/19 (94.7%) | 1 | 10/19 (52.6%) | 1 |
+| K4/V2 | 18/19 (94.7%) | 1 | 13/20 (65.0%) | 0 |
+| K3/V2 | 18/20 (90.0%) | 0 | 12/20 (60.0%) | 0 |
+
+**Same questions across all three modes**
+
+| KV | KV at 12,288 tokens | Math | Python |
+|---|---:|---:|---:|
+| FP16 | 1,344.00 MiB | 18/19 | 10/19 |
+| K4/V2 | 299.69 MiB | 18/19 | 12/19 |
+| K3/V2 | 257.69 MiB | 17/19 | 12/19 |
+
+Each question was sampled once. One or two answers can change the ranking.
+
+[Per-question results](results/thinking.csv)
+
+<details>
+<summary>Thinking settings and scoring</summary>
+
+- After a pilot hit the output cap, we reran all three modes with a 12,288-token context and up to 11,776 new tokens including reasoning. Only this larger run is reported. Temperature 0.6, top-p 0.95, top-k 20, min-p 0. Each question used the same seed across modes (4070–4109 in CSV order), one attempt per mode. We verified that every response had a reasoning trace. A length stop or missing answer counts as unfinished.
+- [MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500) supplied four integer-answer questions per difficulty level. We requested an integer without explanation and checked the last number in the final response against the reference.
+- [HumanEval](https://github.com/openai/human-eval) uses the original Python tests for the main score. We removed Markdown fences and ran the generated functions unchanged in an isolated offline environment. Requiring both the original tests and [EvalPlus](https://github.com/evalplus/evalplus) checks gave FP16 9/19, K4/V2 11/20, K3/V2 10/20.
+
+</details>
+
 ### Other checks
 
 [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/tree/09816acd5d99df7be770d85ea30822623dab342c) also ran. Its 4,096-token KV buffer fell from 90.00 MiB to 20.13 MiB (K3/V2) or 22.95 MiB (K4/V2). All three modes missed the single 1,009-token retrieval check.

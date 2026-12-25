@@ -13,4 +13,4 @@ Fermion-KV is Fermion Research’s KV cache compression method. This repository 
 
 [![KV memory and accuracy on Qwen3-0.6B with thinking off](Fermion-KV/results/qwen3.png)](Fermion-KV/README.md#results)
 
-[Test setup and data](Fermion-KV/README.md#results)
+[Thinking on · Math and Python](Fermion-KV/README.md#thinking) · [Test setup and data](Fermion-KV/README.md#results)

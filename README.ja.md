@@ -13,4 +13,4 @@ Fermion-KV は Fermion Research の KV キャッシュ圧縮方式です。こ�
 
 [![思考オフでのKV容量と精度](Fermion-KV/results/qwen3-ja.png)](Fermion-KV/README.ja.md#results)
 
-[測定条件とデータ](Fermion-KV/README.ja.md#results)
+[思考オンの数学とPython](Fermion-KV/README.ja.md#thinking) · [測定条件とデータ](Fermion-KV/README.ja.md#results)
