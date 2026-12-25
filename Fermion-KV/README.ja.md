@@ -36,7 +36,18 @@ FERMION_KV=42 scratch/build/bin/llama-server -m "$MODEL" \
 | `FERMION_KV_DRAFT` | `off` | 投機的デコードのドラフトモデルへの適用（`off` / `auto` / `target` / `32` 等） |
 | `FERMION_KV_ALPHA` | `1.0` | 標準化の指数（`0.5` または `sqrt` で `√σ` 白色化） |
 
-**対応範囲**　因果 Attention を使う全履歴モデル（および ISWA / Hybrid モデルのフル Attention 層）、CUDA 全層配置、Flash Attention、K/V 同次元（ヘッド次元 64・128・256）、KV ヘッド最大 256、ストリームあたりコンテキスト長が 128 の倍数かつ最大 1,048,576。MLA・KV 層再利用（KV reuse）・明示的 `kq_b`・コンテキストシフト・ツリー型ドラフタは非対応です。**プロンプトキャッシュ（`--cache-prompt`）、RAM キャッシュ（`--cache-ram`）、チェックポイント（`--ctx-checkpoints`）、並列会話（`-np > 1`、非統一ストリーム）、線形ドラフタ（`ngram-*`・`draft-simple` 等）** に対応しています。
+### 対応モデルと注意点
+
+モデル名の固定リストではなく、レイヤー構造と条件から自動で適用判定します。
+
+- **対象となる主なモデル**　Llama 3 系・Qwen 2 / 2.5 / 3（MoE 含む）・Mistral・Phi などの標準的な因果 Attention モデル。Gemma 2 / 3（ISWA）や Qwen 3.5 などのハイブリッドモデルでは、フル Attention 層にのみ自動適用され、SWA 層・再帰（SSM）層は標準キャッシュのまま維持されます。
+- **必須条件**　NVIDIA GPU（全層 CUDA 配置 `-ngl 99` 等・`-fa on`・`-ctk`/`-ctv` は既定の FP16）、K/V 同次元（ヘッド次元 64・128・256）、KV ヘッド最大 256、ストリームあたりコンテキスト長が 128 の倍数かつ最大 1,048,576。
+- **対応する主な機能**　プロンプトキャッシュ（`--cache-prompt`）、RAM キャッシュ（`--cache-ram`）、チェックポイント（`--ctx-checkpoints`）、並列会話（`-np > 1`、非統一ストリーム）、線形ドラフタ（`ngram-*`・`draft-simple` 等）。
+- **非対応・対象外**
+  - **実行環境**　CPU のみ・Apple Silicon（Metal）・AMD（ROCm）は llama.cpp パッチ非対応（PyTorch 版は別）。
+  - **モデル構造**　MLA 系（DeepSeek-V2 / V3 / R1 等）、KV 層再利用（KV reuse / YOCO 系）、明示的 `kq_b`（ALiBi 等）、K/V 異次元、一部スパース／直接注入系（MiniMax-M3・Qwen4Exp・DFlash・連鎖 MTP）。
+  - **推論機能**　コンテキストシフト（`--no-context-shift` 必須）、ツリー型ドラフタ。
+- **検証範囲の注意**　思考オンおよび 32K 長文脈 PPL の詳細計測は **`Qwen3-0.6B Q8_0` のみ** で行っています。他のモデル系列や大サイズモデルでは劣化幅が異なる可能性があるため、未検証モデルではまず `FERMION_KV=42`（K4/V2）から試すことを推奨します。
 
 <a name="python"></a>
 ## PyTorch で試す

@@ -36,7 +36,18 @@ FERMION_KV=42 scratch/build/bin/llama-server -m "$MODEL" \
 | `FERMION_KV_DRAFT` | `off` | Draft model policy under speculative decoding (`off` / `auto` / `target` / `32` etc.) |
 | `FERMION_KV_ALPHA` | `1.0` | Channel whitening exponent (`0.5` or `sqrt` enables `√σ` whitening) |
 
-**Scope**　Causal full-attention models (and full-attention layers of ISWA / hybrid models), full CUDA offload, Flash Attention, equal K/V head dimensions (64 / 128 / 256), up to 256 KV heads, and 128-aligned per-stream context capacity up to 1,048,576 tokens. MLA, KV layer reuse, explicit `kq_b`, context shifting, and multi-branch tree drafting are not supported. Supports **prompt caching (`--cache-prompt`), RAM prompt cache (`--cache-ram`), context checkpoints (`--ctx-checkpoints`), parallel slots (`-np > 1`, dedicated streams), and linear speculative decoding (`ngram-*`, `draft-simple`, etc.)**.
+### Model compatibility and caveats
+
+Eligibility is determined from layer geometry and capabilities rather than a hardcoded model whitelist.
+
+- **Expected to work:** Standard causal full-attention models such as Llama 3, Qwen 2 / 2.5 / 3 (including MoE), Mistral, and Phi. On ISWA (e.g., Gemma 2 / 3) and hybrid (e.g., Qwen 3.5) models, Fermion-KV applies only to full-attention layers while SWA and recurrent/SSM layers stay on standard caches.
+- **Requirements:** NVIDIA GPU with full CUDA offload (e.g., `-ngl 99`, `-fa on`, default FP16 `-ctk`/`-ctv`), equal K/V head dimensions (`64`, `128`, or `256`), at most 256 KV heads, and 128-aligned per-stream context capacity up to 1,048,576 tokens.
+- **Supported server features:** Prompt caching (`--cache-prompt`), RAM prompt cache (`--cache-ram`), context checkpoints (`--ctx-checkpoints`), parallel slots (`-np > 1`, dedicated streams), and linear speculative decoding (`ngram-*`, `draft-simple`, etc.).
+- **Not supported:**
+  - **Backends:** CPU-only, Apple Silicon (Metal), and AMD (ROCm) are not supported by the llama.cpp patch (the PyTorch port is separate).
+  - **Architectures:** MLA models (DeepSeek-V2 / V3 / R1, etc.), KV layer reuse (YOCO-style), explicit `kq_b` (e.g., ALiBi), mismatched K/V head dimensions, and specialized sparse / direct-injection paths (MiniMax-M3, Qwen4Exp, DFlash, chained MTP).
+  - **Runtime features:** Context shifting (`--no-context-shift` is required) and multi-branch tree drafting.
+- **Benchmark scope caveat:** Full thinking-on and 32K long-context PPL benchmarks have only been measured on **`Qwen3-0.6B Q8_0`**. Degradation may vary on other model families or larger scales; start with `FERMION_KV=42` (K4/V2) on untested models.
 
 <a name="python"></a>
 ## Try in PyTorch
