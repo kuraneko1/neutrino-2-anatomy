@@ -103,7 +103,7 @@ K4/V2 cut persistent KV memory by **75.3%**. It answered 238 of 512 reading ques
 - **Reading** used one question from each of 512 randomly sampled [RACE-high](https://huggingface.co/datasets/ehovy/race/tree/main/high) test passages. We selected the most likely letter among A–D. FP16 chose A on 321 questions. Four prompts fit in 256 tokens and did not read compressed blocks.
 - **Retrieval** used a single six-digit shipment number in a 3,569-token log. We tested ten numbers at each of five positions (2%, 25%, 50%, 75%, 90%) and required all digits to match.
 - **Perplexity** used the second half of 73 complete 4,096-token windows from [WikiText-2 raw](https://huggingface.co/datasets/ggml-org/ci/blob/main/wikitext-2-raw-v1.zip), for 149,431 next-token predictions. FP16 scored 17.5432. The chart shows the relative change from FP16. The CSV intervals use 10,000 paired resamples of questions or windows.
-- **Q4_0** chose A on 455 questions. Its high perplexity reproduced over the first eight windows (70.82 vs 18.16 for FP16). Disabling native rotation raised it further to 200.20. The cause is unresolved. These measurements apply to this checkpoint and build.
+- **Q4_0** chose A on 455 questions. Its high perplexity reproduced over the first eight windows (70.82 vs 18.16 for FP16). Disabling native rotation raised it further to 200.20. Unpatched b12568 with a native `q4_0-q4_0` Flash Attention kernel gave the exact same 8-window PPL (70.8244), so the drop is not caused by the patch or by converting Q4_0 to FP16 for attention.
 - **Memory** covers the persistent KV allocation for one slot. The CUDA compute buffer grew from 7.50 MiB with FP16 to 21.00 MiB with Fermion-KV. This build also materialized native Q8_0 and Q4_0 in FP16 for attention and reserved 2.19 MiB for their rotations.
 
 </details>
@@ -111,32 +111,46 @@ K4/V2 cut persistent KV memory by **75.3%**. It answered 238 of 512 reading ques
 <a name="thinking"></a>
 ### Math and Python with thinking on
 
-Each mode received the same 20 math problems and 20 Python tasks. Scores show correct answers over completed responses. An unfinished response has no grade.
+The same 20 math problems and 20 Python tasks were used throughout. Each score is correct answers divided by completed responses. Unfinished responses have no grade.
 
-| KV | Math | Unfinished | Python | Unfinished |
-|---|---:|---:|---:|---:|
-| FP16 | 18/19 (94.7%) | 1 | 10/19 (52.6%) | 1 |
-| K4/V2 | 18/19 (94.7%) | 1 | 13/20 (65.0%) | 0 |
-| K3/V2 | 18/20 (90.0%) | 0 | 12/20 (60.0%) | 0 |
+![KV memory and thinking scores](results/thinking.png)
 
-**Same questions across all three modes**
+| KV | KV (MiB) | Math | Unfinished | Python | Unfinished |
+|---|---:|---:|---:|---:|---:|
+| FP16 | 1,344.00 | 18/19 (94.7%) | 1 | 10/19 (52.6%) | 1 |
+| Q4_0 | 378.00 | 2/10 (20.0%) | 10 | 1/6 (16.7%) | 14 |
+| Q4_0 (stock) | 378.00 | 2/9 (22.2%) | 11 | 2/6 (33.3%) | 14 |
+| K4/V2 | 299.69 | 18/19 (94.7%) | 1 | 13/20 (65.0%) | 0 |
+| K3/V2 | 257.69 | 18/20 (90.0%) | 0 | 12/20 (60.0%) | 0 |
 
-| KV | KV at 12,288 tokens | Math | Python |
-|---|---:|---:|---:|
-| FP16 | 1,344.00 MiB | 18/19 | 10/19 |
-| K4/V2 | 299.69 MiB | 18/19 | 12/19 |
-| K3/V2 | 257.69 MiB | 17/19 | 12/19 |
+**Q4_0** ran in the patched binary with Fermion-KV disabled, built with `GGML_CUDA_FA_QUANTS=f16-f16` (converts Q4_0 KV to FP16 for Flash Attention). **Q4_0 (stock)** ran in unpatched b12568 built with `GGML_CUDA_FA_QUANTS=q4_0-q4_0;f16-f16` (native Q4_0 Flash Attention kernel). Both store K and V in Q4_0 with llama.cpp's standard rotation and use Q8_0 weights. Cumulative PPL after the first 8 WikiText-2 windows was 70.8244 for both Q4_0 builds, so Q4_0's degradation here comes from Q4_0 KV storage itself, not the patch or FP16 conversion.
 
-Each question was sampled once. One or two answers can change the ranking.
+**Only questions completed by both modes**
 
-[Per-question results](results/thinking.csv)
+| Q4_0 → Fermion-KV | Math | Python |
+|---|---:|---:|
+| Q4_0 → K4/V2 | 2/10 → 10/10 | 1/6 → 3/6 |
+| Q4_0 → K3/V2 | 2/10 → 10/10 | 1/6 → 4/6 |
+| Q4_0 (stock) → K4/V2 | 2/8 → 8/8 | 2/6 → 5/6 |
+| Q4_0 (stock) → K3/V2 | 2/9 → 8/9 | 2/6 → 5/6 |
+
+Each row compares the same questions, with Q4_0 on the left. Some rows have very few shared answers. Each question was sampled once per configuration.
+
+[All 200 results](results/thinking.csv)
 
 <details>
-<summary>Thinking settings and scoring</summary>
+<summary>Settings and scoring</summary>
 
-- After a pilot hit the output cap, we reran all three modes with a 12,288-token context and up to 11,776 new tokens including reasoning. Only this larger run is reported. Temperature 0.6, top-p 0.95, top-k 20, min-p 0. Each question used the same seed across modes (4070–4109 in CSV order), one attempt per mode. We verified that every response had a reasoning trace. A length stop or missing answer counts as unfinished.
-- [MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500) supplied four integer-answer questions per difficulty level. We requested an integer without explanation and checked the last number in the final response against the reference.
-- [HumanEval](https://github.com/openai/human-eval) uses the original Python tests for the main score. We removed Markdown fences and ran the generated functions unchanged in an isolated offline environment. Requiring both the original tests and [EvalPlus](https://github.com/evalplus/evalplus) checks gave FP16 9/19, K4/V2 11/20, K3/V2 10/20.
+- The context was 12,288 tokens with up to 11,776 generated tokens including reasoning. Temperature 0.6, top-p 0.95, top-k 20, min-p 0. All configurations used the same seed per question (4070–4109 in CSV order).
+- Thinking was enabled for every request. The CSV records whether the server returned a separate reasoning trace. Length stops, empty responses and role labels alone count as unfinished. A nonempty answer in the wrong format counts as incorrect.
+- Q4_0 hit the output cap 21 times and returned an empty response or just a role label 3 times. The server returned separate reasoning text for 28/40 responses.
+- Q4_0 (stock) hit the output cap 24 times and returned an empty response or just a role label once. The server returned separate reasoning text for 29/40 responses.
+- [MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500) supplied four integer-answer questions per level. We checked the last boxed answer, falling back to the last number only when no box was present. A symbolic answer did not earn credit for numbers in earlier equations.
+- [HumanEval](https://github.com/openai/human-eval) uses the original Python tests. We stripped Markdown fences and ran generated code unchanged in an isolated offline environment. Requiring both the original tests and [EvalPlus](https://github.com/evalplus/evalplus) checks gave FP16 9/19, Q4_0 1/6, Q4_0 (stock) 2/6, K4/V2 11/20, K3/V2 10/20.
+
+**Three-way comparison with FP16**
+
+Among the 19 questions per task completed by FP16, K4/V2 and K3/V2, math scores were 18, 18 and 17. Python scores were 10, 12 and 12.
 
 </details>
 
