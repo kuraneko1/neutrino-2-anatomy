@@ -15,3 +15,7 @@ __pycache__/
 .env
 .DS_Store
 scratch/
+*.gguf
+*.egg-info/
+build/
+dist/

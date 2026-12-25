@@ -2,6 +2,8 @@
 
 # Neutrino-2 anatomy
 
+[**Try KV compression on another model →**](kvpack/README.md) · PyTorch and a llama.cpp CUDA patch tested with Qwen3 and SmolLM2.
+
 **How did Neutrino-2 fit about 26 billion weights into 4.80 GB?**
 
 Most weights belong to small networks called [experts](docs/glossary.md#expert). Neutrino-2 spreads out unusually large values in each expert and encodes the weights in groups of four. Layers that run repeatedly get more bits on average. Small corrections compensate for rounding. All 24 text layers of Inkling-2-Mini remain. The whole file averages [**1.472 bits per weight**](docs/size.md).
@@ -70,6 +72,8 @@ We simulated two-bit keys and values on CPU for layer 0. The table measures [out
 | Subtract the mean and divide by its square root | 4.44% |
 
 Removing only the length correction from the default raised error from **5.07% to 7.03%**. We tested [three slices of one document](docs/kv.md#probe). Long-context answer accuracy remains untested. The inspected NVIDIA runtime stores its cache in [BF16](docs/glossary.md#float).
+
+[KVPack](kvpack/README.md) applies this method to ordinary GGUF models. You can choose the key and value precision independently.
 
 ## How did we find out?
 
