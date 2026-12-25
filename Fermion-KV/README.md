@@ -124,6 +124,20 @@ The same 20 math problems and 20 Python tasks were used for every mode, with thi
 
 **Q4_0** is standard KV from unpatched llama.cpp b12568 (`-ctk q4_0 -ctv q4_0`), built with native Q4_0 Flash Attention (`GGML_CUDA_FA_QUANTS=q4_0-q4_0;f16-f16`; dedicated kernel confirmed in server logs). Even with 32,768 tokens for reasoning, Q4_0 hit the output cap 10 times in math and 13 times in Python.
 
+**Perplexity (WikiText-2, thinking off, Q8_0 weights)**
+
+Language-model prediction quality under KV compression, all measured on the same Tesla V100.
+
+| KV | PPL (32K window, positions 16K–32K) | vs FP16 | PPL (4K window) | vs FP16 |
+|---|---:|---:|---:|---:|
+| FP16 | 18.0617 | — | 17.5671 | — |
+| Q4_0 | 106.1945 | +487.95% | 85.5679 | +387.09% |
+| K4/V2 | 18.1698 | +0.60% | 17.7185 | +0.86% |
+| K3/V2 | 18.8308 | +4.26% | 17.8271 | +1.48% |
+
+- For the 32K window (`-c 32768`), we scored the second half of each window (tokens 16,384–32,767; 9 windows, 147,447 tokens), so every prediction attends over at least 16,384 tokens of cached KV. For the 4K window (`-c 4096`), we scored 73 windows (149,431 tokens) on V100; values differ slightly from the RTX 4070 figures in the thinking-off section above because of the GPU generation.
+- **K4/V2 with 4-bit keys stays within +0.60% PPL even on 16K–32K context.** K3/V2 with 3-bit keys, however, widens from +1.48% (4K windows) to +4.26% (32K windows), showing that 3-bit key quantization loses accuracy at long context even when short windows look close. Q4_0 is several times worse regardless of window size.
+
 **Only questions completed by both modes compared with Q4_0**
 
 | Q4_0 → comparison | Math | Python |
