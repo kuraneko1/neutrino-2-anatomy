@@ -82,21 +82,35 @@ Use incremental inference with a fixed batch and finite inputs in FP16 range. Be
 4. Round to 4, 8 or 16 nonuniform levels. Pack the indices into bit planes. Store a gain per token to match the length in standardized coordinates.
 5. Reconstruct K and V when the layer needs them. The caller still applies its own attention mask, position handling and query grouping.
 
-Per sealed coordinate, metadata costs `32 / block_length + 16 / head_dim` bits. K3/V2 at width 128 therefore costs **3.375 / 2.375 bits** on sealed blocks. The CUDA bank also reserves a prefix, a tail and a header. Very short contexts can cost more than FP16. [Detailed arithmetic](../report/docs/kv.md) ·
+Per sealed coordinate, metadata costs `32 / block_length + 16 / head_dim` bits. K3/V2 at width 128 therefore costs **3.375 / 2.375 bits** on sealed blocks. The CUDA bank also reserves a prefix, a tail and a header. Very short contexts can cost more than FP16. [Detailed arithmetic](../report/docs/kv.md)
 
 [PyTorch source](fermion_kv/codec.py) · [CUDA patch](llama.cpp.patch) · [Equations](../report/docs/kv.md)
 
 <a name="results"></a>
-## What actually ran
+## Qwen3-0.6B results
 
-RTX 4070, CUDA 12.9, context 4,096, one slot. Values are the persistent K and V buffer sizes reported by llama.cpp in MiB.
+[Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a) ran on an RTX 4070 with CUDA 12.9 and patched llama.cpp b12568. The weights stayed fixed. FP16, Q8_0 and Q4_0 use native KV storage. K4/V2 and similar labels show the Fermion-KV bit widths for keys and values across all layers.
 
-| Checkpoint | KV heads × width | FP16 | K3/V2 | K4/V2 |
-|---|---:|---:|---:|---:|
-| [Qwen3-0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a) | 8 × 128 | 448.00 | 96.69 | 110.69 |
-| [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/tree/09816acd5d99df7be770d85ea30822623dab342c) | 3 × 64 | 90.00 | 20.13 | 22.95 |
+![KV memory and accuracy with thinking off](results/qwen3.png)
 
-For Qwen3 the compute buffer grew from 7.50 to 21.00 MiB. The 910-token retrieval prompt returned the six-digit shipment number in all three modes. SmolLM2 generated text but missed the number on its 1,009-token prompt in all three modes, including FP16. These are smoke checks. No general accuracy or latency claim follows from them.
+K4/V2 cut persistent KV memory by **75.3%**. It answered 238 of 512 reading questions correctly, three fewer than FP16. Twelve answers went from correct to incorrect and nine went the other way. The estimated difference was −0.59 percentage points (paired 95% bootstrap interval −2.34 to +1.17).
+
+[Results CSV](results/accuracy.csv) · [Answers by question](results/answers.csv)
+
+<details>
+<summary>Reading, retrieval and perplexity</summary>
+
+- **Reading** used one question from each of 512 randomly sampled [RACE-high](https://huggingface.co/datasets/ehovy/race/tree/main/high) test passages. We selected the most likely letter among A–D. FP16 chose A on 321 questions. Four prompts fit in 256 tokens and did not read compressed blocks.
+- **Retrieval** used a single six-digit shipment number in a 3,569-token log. We tested ten numbers at each of five positions (2%, 25%, 50%, 75%, 90%) and required all digits to match.
+- **Perplexity** used the second half of 73 complete 4,096-token windows from [WikiText-2 raw](https://huggingface.co/datasets/ggml-org/ci/blob/main/wikitext-2-raw-v1.zip), for 149,431 next-token predictions. FP16 scored 17.5432. The chart shows the relative change from FP16. The CSV intervals use 10,000 paired resamples of questions or windows.
+- **Q4_0** chose A on 455 questions. Its high perplexity reproduced over the first eight windows (70.82 vs 18.16 for FP16). Disabling native rotation raised it further to 200.20. The cause is unresolved. These measurements apply to this checkpoint and build.
+- **Memory** covers the persistent KV allocation for one slot. The CUDA compute buffer grew from 7.50 MiB with FP16 to 21.00 MiB with Fermion-KV. This build also materialized native Q8_0 and Q4_0 in FP16 for attention and reserved 2.19 MiB for their rotations.
+
+</details>
+
+### Other checks
+
+[SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/tree/09816acd5d99df7be770d85ea30822623dab342c) also ran. Its 4,096-token KV buffer fell from 90.00 MiB to 20.13 MiB (K3/V2) or 22.95 MiB (K4/V2). All three modes missed the single 1,009-token retrieval check.
 
 <details>
 <summary>Run the checks</summary>

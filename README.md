@@ -8,3 +8,9 @@
 | **Read the analysis** | [How 26B weights fit in 4.80 GB](report/README.md) · [How KV compression works](Fermion-KV/README.md#method) · [Expert heatmap](report/docs/trellis.md#expert-map) |
 
 Fermion-KV is Fermion Research’s KV cache compression method. This repository contains an independent analysis of Neutrino-2 and an **unofficial port** for other models. No weights or vendor binaries are included.
+
+## Qwen3-0.6B results
+
+[![KV memory and accuracy on Qwen3-0.6B with thinking off](Fermion-KV/results/qwen3.png)](Fermion-KV/README.md#results)
+
+[Test setup and data](Fermion-KV/README.md#results)
